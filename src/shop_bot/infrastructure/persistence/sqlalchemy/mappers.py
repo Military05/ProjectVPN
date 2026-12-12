@@ -18,6 +18,12 @@ from shop_bot.domain.entities import (
     User,
     VpnConfiguration,
 )
+from shop_bot.domain.entities.vpn_expiry import (
+    ExpiryStatus,
+    ExpiryTaskStatus,
+    VpnExpiryState,
+    VpnExpiryTask,
+)
 from shop_bot.domain.value_objects.money import Money
 
 
@@ -225,4 +231,40 @@ def node_task_from_row(row: Mapping[str, Any]) -> NodeTask:
         updated_at=row.get("updated_at"),
         completed_at=row.get("completed_at"),
         journal_retired_at=row.get("journal_retired_at"),
+    )
+
+
+def vpn_expiry_state_from_row(row: Mapping[str, Any]) -> VpnExpiryState:
+    return VpnExpiryState(
+        vpn_configuration_id=row["vpn_configuration_id"],
+        server_endpoint_id=row["server_endpoint_id"],
+        vpn_generation=row["vpn_generation"],
+        expiry_revision=row["expiry_revision"],
+        desired_expires_at=row["desired_expires_at"],
+        observed_expires_at=row["observed_expires_at"],
+        observed_at=row["observed_at"],
+        status=ExpiryStatus(row["status"]),
+        last_error=row["last_error"],
+    )
+
+
+def vpn_expiry_task_from_row(row: Mapping[str, Any]) -> VpnExpiryTask:
+    return VpnExpiryTask(
+        id=row["vpn_expiry_task_id"],
+        vpn_configuration_id=row["vpn_configuration_id"],
+        server_endpoint_id=row["server_endpoint_id"],
+        vpn_generation=row["vpn_generation"],
+        expiry_revision=row["expiry_revision"],
+        desired_expires_at=row["desired_expires_at"],
+        event_key=row["event_key"],
+        idempotency_key=row["idempotency_key"],
+        status=ExpiryTaskStatus(row["status"]),
+        attempts=row["attempts"],
+        next_retry_at=row["next_retry_at"],
+        lease_token=row["lease_token"],
+        lease_expires_at=row["lease_expires_at"],
+        last_error=row["last_error"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        completed_at=row["completed_at"],
     )

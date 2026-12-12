@@ -222,3 +222,23 @@ def test_vpn_deliberate_recovery_changes_generation_explicitly() -> None:
     assert failed.status is VpnConfigurationStatus.REVOKING
     assert str(failed.desired_state) == "revoked"
     assert failed.generation == 2
+
+
+@pytest.mark.parametrize("terminal", ["paid", "failed", "cancelled", "expired"])
+def test_terminal_attempt_is_immutable_on_every_provider_notification(terminal: str) -> None:
+    from shop_bot.domain.entities.payment import PaymentAttempt, PaymentTransitionResult
+
+    current = PaymentStatus(terminal)
+    attempt = PaymentAttempt(
+        id=1, payment_order_id=2, provider="first", status=current, provider_payment_id="original",
+        payment_url="https://pay.example.test", payload={"original": True},
+    )
+    for status in PaymentStatus:
+        result = attempt.apply_provider_status(
+            status, provider_payment_id="other", payment_url="https://other.example.test", payload={},
+        )
+        expected = PaymentTransitionResult.DUPLICATE if status is current else PaymentTransitionResult.STALE
+        assert result is expected and attempt.status is current
+        assert attempt.provider_payment_id == "original"
+        assert attempt.payment_url == "https://pay.example.test"
+        assert attempt.payload == {"original": True}

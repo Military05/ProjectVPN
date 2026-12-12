@@ -3,7 +3,15 @@
 Эта инструкция рассчитана на актуальную ветку `main`. Она подходит для Linux Mint,
 Ubuntu и другого Linux с Docker Compose v2.
 
-Последний автоматический acceptance:
+Проверка 12.12.2026: 361 тест прошёл на PostgreSQL 16.2 и Redis 6.2.14, без пропусков.
+Новая ревизия схемы — `20261212_0011`. Она добавляет недостающие записи
+статуса узлов, не меняя существующие данные. До первого опроса новый узел
+имеет статус `unknown`. По умолчанию worker опрашивает узлы при запуске и
+по минутному расписанию. Если вы меняли `NODE_STATUS_SYNC_INTERVAL_SECONDS`,
+используйте делитель 60 для секунд или целое число минут, делящее час.
+Порог свежести должен покрывать два интервала плюс таймаут запроса.
+
+Предыдущая автоматическая проверка (сентябрь, схема 0010):
 
 - GitHub Actions: [`35254302019`](https://github.com/Military05/ProjectVPN/actions/runs/35254302019);
 - полный набор на PostgreSQL 16 и Redis: `337 passed`, `0 skipped`;
@@ -171,7 +179,7 @@ docker compose exec -T redis redis-cli ping
 Ожидается:
 
 ```text
-20260913_0010
+20261212_0011
 PONG
 ```
 
@@ -274,6 +282,7 @@ docker exec projectvpn-test-redis redis-cli ping
 export TEST_DATABASE_URL='postgresql+asyncpg://shopbot:local-test-password@127.0.0.1:55432/projectvpn_acceptance'
 export DATABASE_URL="$TEST_DATABASE_URL"
 export REDIS_URL='redis://127.0.0.1:56379/0'
+export PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE03_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE12_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL="$TEST_DATABASE_URL"
@@ -284,13 +293,14 @@ export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 node --check src/shop_bot/apps/api/static/admin/assets/app.js
 ```
 
-Для текущего `main` ожидается `337 passed` и отсутствие `skipped`.
+Для текущего `main` ожидается `361 passed` и отсутствие `skipped`.
 
 После проверки удалите только тестовые контейнеры:
 
 ```bash
 docker stop projectvpn-test-postgres projectvpn-test-redis
 unset TEST_DATABASE_URL DATABASE_URL REDIS_URL
+unset PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL
 unset PROJECTVPN_CHANGE03_TEST_DATABASE_URL
 unset PROJECTVPN_CHANGE12_TEST_DATABASE_URL
 unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL

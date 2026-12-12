@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from shop_bot.core.exceptions import PaymentEventUnavailable
+from shop_bot.infrastructure.persistence.repositories.payments import PaymentRepository
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,7 +69,34 @@ async def test_real_postgresql_0010_rolling_upgrade_contract() -> None:
             await connection.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
             await connection.execute(text("CREATE SCHEMA public AUTHORIZATION CURRENT_USER"))
 
+        _upgrade("20260820_0006", database_url)
+        async with engine.connect() as connection:
+            await connection.execute(text("""
+                INSERT INTO nodes (node_key, display_name, api_base_url)
+                VALUES ('unseen', 'Unseen', 'https://first.example.test'),
+                       ('known', 'Known', 'https://second.example.test')
+            """))
+            await connection.execute(text("""
+                INSERT INTO node_status (node_id, health_status, agent_version)
+                SELECT node_id, 'online', 'original' FROM nodes WHERE node_key = 'known'
+            """))
+
+        _upgrade("20260906_0008", database_url)
+        values = dict(
+            payment_order_id=None, payment_attempt_id=None, event_type="payment.failed",
+            event_key="rolling", status="received", payload={}, occurred_at=datetime.now(UTC),
+        )
+        async with engine.connect() as connection:
+            payments = PaymentRepository(connection)
+            first = await payments.create_payment_event(provider="one", **values)
+            assert first == await payments.create_payment_event(provider="one", **values)
+            with pytest.raises(PaymentEventUnavailable):
+                await payments.create_payment_event(provider="two", **values)
+
         _upgrade("20260906_0009", database_url)
+        async with engine.connect() as connection:
+            second = await PaymentRepository(connection).create_payment_event(provider="two", **values)
+            assert first["payment_event_id"] != second["payment_event_id"]
 
         async with engine.connect() as connection:
             before_id = int(
@@ -173,6 +204,17 @@ async def test_real_postgresql_0010_rolling_upgrade_contract() -> None:
                     {"legacy_id": before_id},
                 )
         assert _sqlstate(delete_error.value) == "55000"
+
+        _upgrade("20261212_0011", database_url)
+        async with engine.connect() as connection:
+            rows = await connection.execute(text("""
+                SELECT node_key, health_status, agent_version, node_status.last_checked_at
+                FROM nodes JOIN node_status USING (node_id) ORDER BY node_key
+            """))
+            assert rows.all() == [
+                ("known", "online", "original", None),
+                ("unseen", "unknown", None, None),
+            ]
 
         # A repeated deployment at head is a no-op and must preserve both rows.
         _upgrade("head", database_url)

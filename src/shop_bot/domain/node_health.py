@@ -2,8 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from uuid import UUID
 
 from shop_bot.domain.entities.node import NodeStatus
+
+
+@dataclass(frozen=True, slots=True)
+class NodeProbeClaim:
+    node_id: int
+    lease_token: UUID
+    node: Mapping[str, object]
 
 
 def _object_mapping(value: object, *, field_name: str) -> dict[str, object]:
@@ -19,6 +27,8 @@ def _optional_int(value: object, *, field_name: str) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{field_name} must be an integer or null")
+    if not 0 <= value <= 2**31 - 1 or (field_name == "metrics.max_clients" and value == 0):
+        raise ValueError(f"{field_name} is outside the allowed capacity range")
     return value
 
 
@@ -50,6 +60,8 @@ class NodeHealthSnapshot:
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> "NodeHealthSnapshot":
         health = _object_mapping(payload.get("health"), field_name="health")
+        if health.get("status") != "ok":
+            raise ValueError("health.status must be ok")
         capabilities = _object_mapping(
             payload.get("capabilities"),
             field_name="capabilities",
@@ -57,7 +69,9 @@ class NodeHealthSnapshot:
         status_payload = _object_mapping(payload.get("status"), field_name="status")
         metrics = _object_mapping(payload.get("metrics"), field_name="metrics")
 
-        raw_status = status_payload.get("status") or NodeStatus.ONLINE
+        raw_status = status_payload.get("status")
+        if not isinstance(raw_status, str) or not raw_status.strip():
+            raise ValueError("status.status must be a non-empty string")
         try:
             health_status = NodeStatus(str(raw_status).lower())
         except ValueError:

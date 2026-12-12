@@ -21,6 +21,7 @@ from shop_bot.domain.entities import (
     User,
     VpnConfiguration,
 )
+from shop_bot.domain.node_health import NodeProbeClaim
 from shop_bot.domain.reconciliation import ReconciliationAnomaly
 
 Row = Mapping[str, Any]
@@ -396,29 +397,31 @@ class NodeRepository(Protocol):
         error_message: str,
     ) -> bool: ...
 
-    async def mark_node_unreachable(
+    async def claim_due_probe_targets(
         self,
-        node_id: int,
+        now: datetime,
+        due_before: datetime,
+        limit: int = 100,
+        lease_seconds: int = 30,
         *,
-        error_message: str,
-        seen_at: datetime,
-    ) -> None: ...
+        node_id: int | None = None,
+    ) -> list[NodeProbeClaim]: ...
 
-    async def touch_node_success(self, node_id: int, *, seen_at: datetime) -> None: ...
-
-    async def upsert_node_status(
+    async def finalize_probe(
         self,
         *,
         node_id: int,
+        lease_token: UUID,
         health_status: str,
-        agent_version: str | None,
+        completed_at: datetime,
+        last_seen_at: datetime | None,
+        last_error: str | None,
         capabilities: dict[str, Any],
         metrics: dict[str, Any],
         status_payload: dict[str, Any],
         inbounds: list[dict[str, Any]],
-        last_seen_at: datetime,
-        last_error: str | None = None,
-    ) -> None: ...
+        agent_version: str | None,
+    ) -> bool: ...
 
 
 class MaintenanceRepository(Protocol):

@@ -3,13 +3,14 @@ from __future__ import annotations
 from dataclasses import is_dataclass
 from datetime import UTC, datetime
 from typing import Any, get_type_hints
+from uuid import uuid4
 
 import pytest
 
 from shop_bot.application.ports import NodeGateway
 from shop_bot.application.use_cases.sync_nodes import SyncNodeStatus
 from shop_bot.domain.entities.node import NodeStatus
-from shop_bot.domain.node_health import NodeCapacitySnapshot, NodeHealthSnapshot
+from shop_bot.domain.node_health import NodeCapacitySnapshot, NodeHealthSnapshot, NodeProbeClaim
 from shop_bot.infrastructure.nodes.client import NodeApiClient
 
 
@@ -93,15 +94,17 @@ async def test_node_api_client_converts_wire_payload_at_the_adapter_boundary() -
 class Nodes:
     def __init__(self) -> None:
         self.writes: list[dict[str, Any]] = []
+        self.token = uuid4()
 
-    async def get_node(self, node_id: int) -> dict[str, object]:
-        return {"node_id": node_id, "node_key": "node-1", "api_base_url": "https://node.test"}
+    async def claim_due_probe_targets(self, *args: Any, node_id: int) -> list[NodeProbeClaim]:
+        return [NodeProbeClaim(node_id, self.token, {"node_id": node_id})]
 
     async def get_active_credential(self, node_id: int) -> dict[str, object]:
         return {"node_id": node_id, "key_id": "default", "shared_secret": "secret"}
 
-    async def upsert_node_status(self, **values: Any) -> None:
+    async def finalize_probe(self, **values: Any) -> bool:
         self.writes.append(values)
+        return True
 
 
 class Uow:
@@ -157,6 +160,8 @@ async def test_sync_node_status_consumes_typed_snapshot_fields() -> None:
                 }
             ],
             "last_seen_at": NOW,
-            "last_checked_at": NOW,
+            "completed_at": NOW,
+            "lease_token": nodes.token,
+            "last_error": None,
         }
     ]

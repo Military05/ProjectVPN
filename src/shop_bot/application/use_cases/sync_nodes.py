@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from shop_bot.application.ports import NodeGateway, UnitOfWorkFactory
 from shop_bot.domain.entities.node import NodeStatus
-from shop_bot.domain.node_health import NodeHealthSnapshot
+from shop_bot.domain.node_health import NodeProbeClaim
 
 
 @dataclass(slots=True)
@@ -18,101 +18,68 @@ class SyncNodeStatus:
     concurrency: int = 10
     batch_size: int = 100
     probe_lease_seconds: int = 30
-    stale_after_seconds: int = 180
+    interval_seconds: int = 60
 
     async def execute(self, *, node_id: int | None = None) -> dict[str, Any]:
         now = self.clock()
         async with self.uow_factory() as uow:
-            if node_id is not None:
-                node = await uow.nodes.get_node(node_id)
-                nodes = [node] if node is not None else []
-            elif hasattr(uow.nodes, "claim_due_probe_targets"):
-                nodes = await uow.nodes.claim_due_probe_targets(
-                    now, now - timedelta(seconds=self.stale_after_seconds), self.batch_size, self.probe_lease_seconds
-                )
-                await uow.commit()
-            else:
-                nodes = await uow.nodes.list_enabled_nodes()
-            await uow.commit()
-
-        queue: asyncio.Queue[Any] = asyncio.Queue()
-        for node in nodes:
-            queue.put_nowait(node)
+            claims = await uow.nodes.claim_due_probe_targets(
+                now, now - timedelta(seconds=self.interval_seconds),
+                self.batch_size, self.probe_lease_seconds, node_id=node_id,
+            )
+        # The claim transaction has committed before any network I/O.
+        queue: asyncio.Queue[NodeProbeClaim] = asyncio.Queue()
+        for claim in claims:
+            queue.put_nowait(claim)
         synced = offline = 0
-        counter_lock = asyncio.Lock()
 
         async def worker() -> None:
             nonlocal synced, offline
             while True:
                 try:
-                    claimed = queue.get_nowait()
+                    claim = queue.get_nowait()
                 except asyncio.QueueEmpty:
                     return
-                try:
-                    node = claimed.node if hasattr(claimed, "node") else claimed
-                    current_id = int(claimed.node_id if hasattr(claimed, "node_id") else node["node_id"])
-                    async with self.uow_factory() as uow:
-                        credential = await uow.nodes.get_active_credential(current_id)
-                    if credential is None:
-                        continue
-                    try:
-                        snapshot = await self._snapshot(node=node, credential=credential)
-                        completed = self.clock()
-                        capabilities = dict(snapshot.capabilities)
-                        status_payload = dict(snapshot.status_payload)
-                        metrics = snapshot.capacity.as_metrics_payload()
-                        inbounds = [dict(inbound) for inbound in snapshot.inbounds]
-                        async with self.uow_factory() as uow:
-                            if hasattr(claimed, "lease_token"):
-                                accepted = await uow.nodes.finalize_probe(
-                                    node_id=current_id, lease_token=claimed.lease_token,
-                                    health_status=snapshot.health_status.value,
-                                    completed_at=completed, last_seen_at=completed, last_error=None,
-                                    capabilities=capabilities, metrics=metrics, status_payload=status_payload,
-                                    inbounds=inbounds,
-                                    agent_version=snapshot.agent_version,
-                                )
-                            else:
-                                await uow.nodes.upsert_node_status(
-                                    node_id=current_id,
-                                    health_status=snapshot.health_status.value,
-                                    agent_version=snapshot.agent_version,
-                                    capabilities=capabilities, metrics=metrics, status_payload=status_payload,
-                                    inbounds=inbounds, last_seen_at=completed,
-                                    last_checked_at=completed,
-                                )
-                                accepted = True
-                        if accepted:
-                            async with counter_lock:
-                                synced += 1
-                    except Exception as exc:
-                        completed = self.clock()
-                        async with self.uow_factory() as uow:
-                            if hasattr(claimed, "lease_token"):
-                                await uow.nodes.finalize_probe(
-                                    node_id=current_id, lease_token=claimed.lease_token,
-                                    health_status=NodeStatus.OFFLINE.value,
-                                    completed_at=completed, last_seen_at=None, last_error=str(exc),
-                                    capabilities={}, metrics={}, status_payload={}, inbounds=[], agent_version=None,
-                                )
-                            else:
-                                await uow.nodes.mark_node_unreachable(current_id, error_message=str(exc), seen_at=completed)
-                        async with counter_lock:
-                            offline += 1
-                finally:
-                    queue.task_done()
+                result = await self._probe(claim)
+                if result is NodeStatus.OFFLINE:
+                    offline += 1
+                elif result is not None:
+                    synced += 1
 
-        await asyncio.gather(*(worker() for _ in range(max(1, self.concurrency))))
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(self.concurrency, len(claims))):
+                group.create_task(worker())
         return {"status": "ok", "synced": synced, "offline": offline}
 
-    async def _snapshot(self, *, node: Any, credential: Any) -> NodeHealthSnapshot:
-        if hasattr(self.node_gateway, "get_snapshot"):
-            return await self.node_gateway.get_snapshot(node=node, credential=credential)
-        health, capabilities, status = await asyncio.gather(
-            self.node_gateway.get_health(node=node, credential=credential),
-            self.node_gateway.get_capabilities(node=node, credential=credential),
-            self.node_gateway.get_status(node=node, credential=credential),
-        )
-        return NodeHealthSnapshot.from_payload(
-            {"health": health, "capabilities": capabilities, "status": status}
-        )
+    async def _probe(self, claim: NodeProbeClaim) -> NodeStatus | None:
+        async with self.uow_factory() as uow:
+            credential = await uow.nodes.get_active_credential(claim.node_id)
+
+        snapshot = None
+        error = None
+        if credential is None:
+            error = "No active node credential"
+        else:
+            try:
+                snapshot = await self.node_gateway.get_snapshot(node=claim.node, credential=credential)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+
+        completed = self.clock()
+        status = snapshot.health_status if snapshot else NodeStatus.OFFLINE
+        # A persistence error must propagate, not be misclassified as a network failure.
+        async with self.uow_factory() as uow:
+            accepted = await uow.nodes.finalize_probe(
+                node_id=claim.node_id,
+                lease_token=claim.lease_token,
+                health_status=status.value,
+                completed_at=completed,
+                last_seen_at=completed if snapshot else None,
+                last_error=error,
+                capabilities=snapshot.capabilities if snapshot else {},
+                metrics=snapshot.capacity.as_metrics_payload() if snapshot else {},
+                status_payload=snapshot.status_payload if snapshot else {},
+                inbounds=list(snapshot.inbounds) if snapshot else [],
+                agent_version=snapshot.agent_version if snapshot else None,
+            )
+        return status if accepted else None

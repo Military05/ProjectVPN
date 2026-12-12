@@ -109,7 +109,7 @@ def _build_application_services(
         concurrency=settings.node_status_sync_concurrency,
         batch_size=settings.node_status_sync_batch_size,
         probe_lease_seconds=settings.node_status_probe_lease_seconds,
-        stale_after_seconds=settings.node_health_stale_after_seconds,
+        interval_seconds=settings.node_status_sync_interval_seconds,
     )
 
     applications = ApplicationServices(

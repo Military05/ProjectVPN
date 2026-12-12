@@ -1,8 +1,38 @@
 # Итоговый отчёт о реализации и acceptance
 
-В ветке `main` репозитория `ProjectVPN` завершена поэтапная реализация спецификации `Решения проблем` и автоматизированный acceptance на настоящих PostgreSQL 16, Redis и чистом Docker Compose стенде.
+## 12 декабря 2026 — повторная сверка CHANGE-01…16
 
-## Готово
+Исходники требований: «Решения проблем(6)», разделы 5, 8–10, и
+`HANDOFF_NEXT_CHAT_RU (1)(2).md` от 7 сентября. Handoff описывал промежуточный
+ZIP. Проверка начата с `main` на `ccb1b4a`: после `6572661` менялись только
+настройки GitHub Pages. Ниже перечислены расхождения, найденные после сентябрьской приёмки.
+
+| CHANGE | Что проверено или исправлено |
+| --- | --- |
+| 01 | Оба runtime используют общие функции health/capabilities. Тесты проверяют XUI inbound в настройках и отклонение запроса с неверным inbound до обращения к XUI. |
+| 02 | Новые узлы сразу получают строку статуса, старые без строки — при миграции 0011. Опрос при запуске и по настройке интервала (60 с); предел свежести (180 с) применяется отдельно. Ручной и фоновый опросы используют один протокол блокировки. При сбое сохраняются последнее успешное время и телеметрия. Запоздалый результат после смены владельца отбрасывается. |
+| 03–04 | Прежние проверки последнего места, выбора узла, повторных операций и очистки перед заменой прошли. |
+| 05 | Новый тест: 100 000 действующих подписок с VPN в PostgreSQL, 0 заданий на исправление, параллельный запуск получает `already_running`. |
+| 06–08 | Проверены миграция журнала, сохранение старых событий, retirement и зависимости с хешами. |
+| 09 | В metadata убран старый глобальный индекс. Дедупликация только по паре (провайдер, ключ). На схеме 0008 конфликт другого провайдера откатывает приём и возвращает HTTP 503 для повтора; с 0009 одинаковые ключи независимы. Уточнены порядок блокировок и проверка привязки попытки, включая возврат. Поздний FAILED после PAID помечается ignored с причиной. |
+| 10–12 | Прошли проверки повтора заказа, пагинации и конкурентного создания. Дополнительно проверены три страницы по 50 одновременных заказов в PostgreSQL. |
+| 13 | Удалены только задания из изолированной тестовой очереди Redis; повторная доставка платежа восстановлена из PostgreSQL. |
+| 14–15 | Проверки конфигурации Compose: локальный порт Prometheus, внутренний адрес для сбора метрик, зависимости от миграции и готовности сервисов. Новый head — `20261212_0011`. |
+| 16 | Типизированная заявка на опрос, проверка ответа и границ ёмкости. Намеренно отложенные изменения архитектуры из исходного ТЗ остаются за пределами списка. |
+
+**Проверки этой версии:** Python 3.12, PostgreSQL 16.2, Redis 6.2.14:
+`361 passed, 0 skipped` (раньше 337), три предупреждения об устаревших API.
+Включены 100 узлов при лимите 10 одновременных запросов, конкурирующие PAID/FAILED
+и PAID/PAID, миграция с 0006 через 0008, 0009, 0010 до 0011, повторный upgrade и
+отдельный чистый `alembic upgrade head`. Успешны `compileall`, `pip check`,
+`node --check`, `git diff --check`. Сценарии: `tests/integration/test_change_acceptance_postgresql.py`,
+`tests/integration/test_migration_0010_postgresql.py`, `tests/unit/test_node_polling.py`.
+Docker Compose проверяется отдельным заданием [GitHub Actions](https://github.com/Military05/ProjectVPN/actions/workflows/final-acceptance.yml);
+сентябрьские результаты ниже относятся к предыдущей версии.
+
+## Сентябрь 2026 — история реализации
+
+### Готово
 
 - XUI inbound contract: при `NODE_AGENT_RUNTIME_MODE=xui` значение `NODE_AGENT_INBOUND_ID` проверяется как положительное целое; добавлено свойство `node_agent_xui_inbound_id`.
 - `XuiNodeRuntime` больше не наследуется от stub runtime; runtimes реализуют общий Protocol независимо.
@@ -17,7 +47,7 @@
 - При исчерпанной capacity возвращается точный `{"status":"waiting_for_node_capacity"}` без configuration, task, audit event и enqueue. Два provisioner разных subscriptions не могут одновременно зарезервировать последний slot.
 - `DispatchNodeTask._prepare()` проверяет authoritative health до `start_attempt()`: недоступный node оставляет task в `PENDING`, не увеличивает attempts, не создаёт attempt row, не выполняет HTTP и переносит `next_retry_at` на `NODE_UNAVAILABLE_RETRY_SECONDS`. Для provision требуется enabled+fresh+ONLINE/DEGRADED; revoke допускает disabled node, но по-прежнему требует fresh reachable health.
 - Health sync переведён на bounded worker pool, per-node completion timestamp и probe token fencing; успешные task operations больше не меняют node health.
-- Payment event lookup переведён на `(provider, event_key)` с rolling compatibility fallback; `PaymentAttempt.apply_provider_status()` стал monotonic и возвращает `APPLIED/DUPLICATE/STALE`; ProcessPayment перечитывает attempt после блокировки order.
+- Payment event lookup переведён на `(provider, event_key)` без поиска чужого события по одному ключу; `PaymentAttempt.apply_provider_status()` стал monotonic и возвращает `APPLIED/DUPLICATE/STALE`; ProcessPayment перечитывает attempt после блокировки order.
 - Завершён `CHANGE-04`: физическая Node VPN operation однозначно определяется кортежем `(vpn_configuration_id, operation, vpn_generation)`, а panel revoke — `(vpn_configuration_id, vpn_generation)`; точные unique indexes уже находятся в expand-миграции `0007` и SQLAlchemy metadata.
 - Node и panel repositories используют DB-authoritative `INSERT ... ON CONFLICT DO NOTHING RETURNING`: если параллельная запись выиграла с другим UUID/idempotency key, проигравший writer возвращает уже сохранённого владельца физической операции и не создаёт вторую identity.
 - Lookup Node VPN task стал status-agnostic и возвращает также `SUCCEEDED/FAILED/CANCELLED`. `ProvisionVpn` повторно ставит в очередь только `PENDING`, не дублирует `IN_PROGRESS`, локально финализирует `SUCCEEDED` без удалённого replay и направляет `FAILED/CANCELLED` в cleanup.
@@ -61,7 +91,7 @@
 - Clean Docker acceptance выявил и устранил реальный deployment-дефект: установленный wheel искал Alembic относительно `site-packages`. Schema assertion теперь находит `alembic.ini` и каталог миграций как из source checkout, так и из runtime working directory контейнера; добавлен regression-тест.
 - Добавлен единый пользовательский runbook `LOCAL_RUNBOOK_RU.md`: подготовка `.env`, сборка, запуск, health/schema checks, административная панель, bot, полный real-service pytest, обновление, backup и production checklist.
 
-## Проверено
+### Проверено
 
 - Финальный real-service run: GitHub Actions [`35254302019`](https://github.com/Military05/ProjectVPN/actions/runs/35254302019) — `337 passed`, `0 failed`, `0 errors`, `0 skipped` на PostgreSQL 16 и Redis.
 - В том же run успешно выполнены чистая `docker compose build --no-cache`, migration head `20260913_0010`, schema-aware `/health/ready`, работа API, worker, node-agent, PostgreSQL, Redis и Prometheus, admin UI/API/pagination smoke и bot composition без обращения к внешнему Telegram API.
@@ -94,12 +124,12 @@
 - `pip check`, `git diff --check`, `alembic heads` (`20260913_0010`), `compileall`, YAML parse workflow и `node --check` после `CHANGE-07` — успешно.
 - `docker-compose.yml` разбирается YAML-парсером; `migrate`, healthcheck API и локальный bind Prometheus подтверждены реальным запуском, а не только статической проверкой.
 
-## Итоговый статус
+## Что дальше
 
-Обязательных доработок или непроверенных автоматизированных тестов по текущему списку CHANGE больше нет. Ветка `main` проходит полный кодовый и Docker acceptance gate.
-
-Перед реальным production-деплоем остаются только environment-specific действия, которые невозможно выполнить без секретов и инфраструктуры владельца: задать настоящие Telegram/payment/XUI credentials, HTTPS/domain, backup/monitoring и выполнить staging smoke реального платежа, выдачи и отзыва VPN. Они перечислены в `LOCAL_RUNBOOK_RU.md`.
-
-## Что делать в следующем промпте
-
-Повторять завершённые CHANGE и acceptance не нужно. Следующий осмысленный этап — отдельный staging/production rollout с реальными секретами и внешними системами по разделу «Что изменить перед production» в `LOCAL_RUNBOOK_RU.md`. Любое изменение production-логики делать только для отдельной воспроизводимой ошибки, обнаруженной этим rollout.
+1. Для обновления используйте раздел 10 в [LOCAL_RUNBOOK_RU.md](LOCAL_RUNBOOK_RU.md).
+   Сначала сделайте резервную копию. Дождитесь завершения `migrate`, проверьте
+   `20261212_0011`, `/health/ready` и время последнего опроса в админке.
+2. Перед выкладкой проверьте оба задания GitHub Actions на нужном коммите.
+3. На отдельном стенде с вашими настройками Telegram, платежей и XUI проведите
+   полный сценарий покупки, выдачи и отзыва VPN. Настройте домен, HTTPS,
+   резервное копирование и мониторинг по разделу подготовки production в инструкции.

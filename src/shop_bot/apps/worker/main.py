@@ -160,8 +160,8 @@ async def retire_node_journal_records_job(ctx: dict) -> dict:
     return dict(await retire_node_journal_records(ctx["container"]))
 
 
-def reconciliation_cron_kwargs(interval_seconds: int) -> dict[str, int | set[int]]:
-    """Translate the validated reconciliation interval to an exact ARQ cron cadence."""
+def interval_cron_kwargs(interval_seconds: int) -> dict[str, int | set[int]]:
+    """Translate the validated interval to an exact ARQ cron cadence."""
 
     if interval_seconds <= 0 or interval_seconds > 3600 or (
         interval_seconds < 60 and 60 % interval_seconds != 0
@@ -169,7 +169,7 @@ def reconciliation_cron_kwargs(interval_seconds: int) -> dict[str, int | set[int
         interval_seconds >= 60
         and (interval_seconds % 60 != 0 or 3600 % interval_seconds != 0)
     ):
-        raise ValueError("unsupported reconciliation cron interval")
+        raise ValueError("unsupported cron interval")
     if interval_seconds < 60:
         return {
             "minute": set(range(60)),
@@ -177,6 +177,9 @@ def reconciliation_cron_kwargs(interval_seconds: int) -> dict[str, int | set[int
         }
     interval_minutes = interval_seconds // 60
     return {"minute": set(range(0, 60, interval_minutes))}
+
+
+reconciliation_cron_kwargs = interval_cron_kwargs
 
 
 class WorkerSettings:
@@ -211,9 +214,13 @@ class WorkerSettings:
         cron(retire_node_journal_records_job, minute=set(range(60))),
         cron(
             reconcile_subscriptions_job,
-            **reconciliation_cron_kwargs(settings.background_sync_interval_seconds),
+            **interval_cron_kwargs(settings.background_sync_interval_seconds),
         ),
-        cron(sync_node_status_job, minute={2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57}),
+        cron(
+            sync_node_status_job,
+            run_at_startup=True,
+            **interval_cron_kwargs(settings.node_status_sync_interval_seconds),
+        ),
         cron(dispatch_due_node_tasks_job, minute=set(range(60))),
         cron(recover_stale_node_tasks_job, minute=set(range(60))),
         cron(dispatch_due_panel_provision_tasks_job, minute=set(range(60))),

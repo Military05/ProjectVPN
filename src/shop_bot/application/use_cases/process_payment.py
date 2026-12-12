@@ -52,7 +52,7 @@ class ProcessPayment:
                 revoke_vpn_configuration_id = refund_result.pop("revoke_vpn_configuration_id", None)
                 result = refund_result
             else:
-                resolved = await self._resolve_context(uow, payment_event_id=payment_event_id, now=now)
+                resolved = await self._resolve_context(uow, event=event, now=now)
                 if isinstance(resolved, dict):
                     return resolved
                 status = resolved.event.normalized_payment_status()
@@ -64,8 +64,7 @@ class ProcessPayment:
                         provision_subscription_id = paid_result
                         result = {"status": "processed", "subscription_id": provision_subscription_id}
                 elif status in {PaymentStatus.FAILED, PaymentStatus.EXPIRED, PaymentStatus.CANCELLED}:
-                    await self._process_unsuccessful(uow, context=resolved, status=status, now=now)
-                    result = {"status": "processed", "subscription_id": None}
+                    result = await self._process_unsuccessful(uow, context=resolved, status=status, now=now)
                 else:
                     resolved.event.ignore(now)
                     await uow.payments.save_event_entity(resolved.event)
@@ -91,6 +90,13 @@ class ProcessPayment:
         attempt = await uow.payments.get_attempt_entity(event.payment_attempt_id, for_update=True)
         if attempt is None:
             return await self._reject_paid_event(uow, event, now, "refund original payment attempt is missing")
+        if (
+            attempt.payment_order_id != order.id or event.provider != attempt.provider
+            or event.provider != order.provider
+            or (event.payment_order_id is not None and event.payment_order_id != order.id)
+            or (event.provider_payment_id and event.provider_payment_id != attempt.provider_payment_id)
+        ):
+            return await self._reject_paid_event(uow, event, now, "refund payment reference mismatch")
         if event.amount_minor is None or event.amount_minor <= 0 or event.currency is None:
             return await self._reject_paid_event(uow, event, now, "refund amount/currency is missing")
         if event.currency.strip().upper() != order.amount.currency or event.amount_minor > order.amount.minor:
@@ -141,30 +147,36 @@ class ProcessPayment:
         self,
         uow: UnitOfWork,
         *,
-        payment_event_id: int,
+        event: PaymentEvent,
         now: datetime,
     ) -> PaymentProcessingContext | dict[str, str]:
-        event = await uow.payments.get_event_entity(payment_event_id, for_update=True)
-        if event is None:
-            return {"status": "missing"}
-        if event.status in {PaymentEventStatus.PROCESSED, PaymentEventStatus.IGNORED}:
-            return {"status": str(event.status)}
-
         status = event.normalized_payment_status()
         if status is PaymentStatus.PAID:
             return await self._resolve_paid_context(uow, event=event, now=now)
 
-        order_id, attempt = await self._resolve_order_reference(uow, event)
+        attempt_id = event.payment_attempt_id
+        order_id = event.payment_order_id
+        if order_id is None and attempt_id is not None:
+            reference = await uow.payments.get_attempt_entity(attempt_id)
+            order_id = reference.payment_order_id if reference else None
         if order_id is None:
             return await self._ignore_event(uow, event, now)
         order = await uow.payments.get_order_entity(order_id, for_update=True)
-        if order is None:
+        if order is None or order.provider != event.provider:
             return await self._ignore_event(uow, event, now)
-        if event.payment_attempt_id is not None:
-            attempt = await uow.payments.get_attempt_entity(event.payment_attempt_id, for_update=True)
-        if attempt is None:
-            # Legacy compatibility for non-paid status updates only. PAID never uses this fallback.
-            attempt = await uow.payments.get_latest_attempt_entity(order_id)
+        if attempt_id is None:
+            # Legacy order-only events still require a locked, freshly read attempt.
+            latest = await uow.payments.get_latest_attempt_entity(order_id)
+            attempt_id = latest.id if latest else None
+        attempt = None
+        if attempt_id is not None:
+            attempt = await uow.payments.get_attempt_entity(attempt_id, for_update=True)
+            if (
+                attempt is None or attempt.payment_order_id != order_id
+                or attempt.provider != event.provider
+                or (event.provider_payment_id and event.provider_payment_id != attempt.provider_payment_id)
+            ):
+                return await self._ignore_event(uow, event, now)
         return PaymentProcessingContext(event=event, order=order, attempt=attempt)
 
     async def _resolve_paid_context(
@@ -187,16 +199,6 @@ class ProcessPayment:
         if attempt is None:
             return await self._reject_paid_event(uow, event, now, "exact payment attempt is missing")
         return PaymentProcessingContext(event=event, order=order, attempt=attempt)
-
-    @staticmethod
-    async def _resolve_order_reference(uow: UnitOfWork, event: PaymentEvent) -> tuple[int | None, PaymentAttempt | None]:
-        order_id = event.payment_order_id
-        attempt = None
-        if event.payment_attempt_id is not None:
-            attempt = await uow.payments.get_attempt_entity(event.payment_attempt_id)
-            if order_id is None and attempt is not None:
-                order_id = attempt.payment_order_id
-        return order_id, attempt
 
     @staticmethod
     async def _ignore_event(uow: UnitOfWork, event: PaymentEvent, now: datetime) -> dict[str, str]:
@@ -295,7 +297,7 @@ class ProcessPayment:
         context: PaymentProcessingContext,
         status: PaymentStatus,
         now: datetime,
-    ) -> None:
+    ) -> dict[str, Any]:
         event, order, attempt = context.event, context.order, context.attempt
         if attempt is not None:
             transition = attempt.apply_provider_status(status, payload=event.payload)
@@ -303,8 +305,11 @@ class ProcessPayment:
                 event.error_message = f"stale provider status {status} for attempt already {attempt.status}"
                 event.ignore(now, event.error_message)
                 await uow.payments.save_event_entity(event)
-                return
-            await uow.payments.save_attempt_entity(attempt)
+                return {"status": "ignored"}
+            if transition is PaymentTransitionResult.DUPLICATE and order.status is status:
+                return await ProcessPayment._ignore_event(uow, event, now)
+            if transition is PaymentTransitionResult.APPLIED:
+                await uow.payments.save_attempt_entity(attempt)
         if order.apply_external_status(status, now):
             await uow.payments.save_order_entity(order)
         await uow.audit.append(
@@ -315,3 +320,4 @@ class ProcessPayment:
         )
         event.mark_processed(now)
         await uow.payments.save_event_entity(event)
+        return {"status": "processed", "subscription_id": None}

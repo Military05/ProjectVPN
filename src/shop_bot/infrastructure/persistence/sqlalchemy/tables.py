@@ -390,7 +390,6 @@ payment_events = Table(
     Column("error_message", Text, nullable=True),
     CheckConstraint("status IN ('received', 'processing', 'processed', 'ignored', 'failed')", name="payment_events_status"),
 )
-Index("uq_payment_events_event_key", payment_events.c.event_key, unique=True)
 Index("uq_payment_events_provider_event_key", payment_events.c.provider, payment_events.c.event_key, unique=True)
 Index("idx_payment_events_payment_order_id", payment_events.c.payment_order_id)
 Index("idx_payment_events_payment_attempt_id", payment_events.c.payment_attempt_id)

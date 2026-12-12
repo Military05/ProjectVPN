@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from shop_bot.core.config import Settings, get_settings
 from shop_bot.infrastructure.persistence.sqlalchemy.engine import create_engine
-from shop_bot.infrastructure.persistence.sqlalchemy.tables import node_credentials, nodes, server_endpoints, servers, tariff_specs, tariffs
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import node_credentials, node_status, nodes, server_endpoints, servers, tariff_specs, tariffs
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ async def seed_demo_data(settings: Settings | None = None) -> None:
                     .returning(nodes.c.node_id)
                 )
                 demo_node_id = int(result.scalar_one())
+                await conn.execute(node_status.insert().values(node_id=demo_node_id))
                 await conn.execute(
                     node_credentials.insert().values(
                         node_id=demo_node_id,

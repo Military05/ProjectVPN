@@ -59,12 +59,12 @@ class NodeAdministration:
 
     async def sync_node(self, node_id: int) -> dict[str, Any]:
         result = await self.sync_status.execute(node_id=node_id)
-        if result.get("synced", 0) == 0 and result.get("offline", 0) == 0:
-            raise NotFoundError("Node not found")
         async with self.uow_factory() as uow:
             node = await uow.nodes.get_node(node_id)
         if node is None:
             raise NotFoundError("Node not found")
+        if not result["synced"] and not result["offline"]:
+            raise ConflictError("Node probe already running or superseded")
         return {
             "node_id": node_id,
             "health_status": str(node["status"]),

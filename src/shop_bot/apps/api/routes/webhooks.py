@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from shop_bot.apps.api.deps import get_container
 from shop_bot.application.commands.ingest_webhook_event import ingest_webhook_event
 from shop_bot.bootstrap.container import ServiceContainer
-from shop_bot.core.exceptions import WebhookAuthenticationError, WebhookPayloadError
+from shop_bot.core.exceptions import PaymentEventUnavailable, WebhookAuthenticationError, WebhookPayloadError
 from shop_bot.schemas.webhooks import WebhookAcceptedResponse
 
 router = APIRouter(tags=["webhooks"])
@@ -85,6 +85,12 @@ async def _handle_payment_webhook(
         )
     except WebhookAuthenticationError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid webhook") from exc
+    except PaymentEventUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Payment event temporarily unavailable",
+            headers={"Retry-After": "60"},
+        ) from exc
     except WebhookPayloadError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid webhook payload") from exc
     except ValueError as exc:

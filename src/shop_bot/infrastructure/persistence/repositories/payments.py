@@ -8,6 +8,7 @@ from sqlalchemy import Select, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from shop_bot.core.exceptions import PaymentEventUnavailable
 from shop_bot.domain.entities.payment import PaymentAttempt, PaymentEvent, PaymentOrder
 from shop_bot.infrastructure.persistence.sqlalchemy.mappers import (
     payment_attempt_from_row,
@@ -306,7 +307,7 @@ class PaymentRepository:
                 payload=payload,
                 occurred_at=occurred_at,
             )
-            .on_conflict_do_nothing(index_elements=[payment_events.c.provider, payment_events.c.event_key])
+            .on_conflict_do_nothing()
             .returning(payment_events)
         )
         result = await self.connection.execute(statement)
@@ -318,10 +319,9 @@ class PaymentRepository:
         )
         existing = existing_result.mappings().first()
         if existing is None:
-            # Compatibility with pre-0009 global uniqueness during rolling deploy.
-            existing = (await self.connection.execute(select(payment_events).where(payment_events.c.event_key == event_key).limit(1))).mappings().first()
-        if existing is None:
-            raise RuntimeError("Failed to fetch existing payment event")
+            # Before 0009, a different provider can still own the global key.
+            # Roll back the inbox write and let the provider retry after contract.
+            raise PaymentEventUnavailable("Payment event key unavailable during migration")
         return existing
 
     async def get_payment_event(self, payment_event_id: int, *, for_update: bool = False) -> Mapping[str, Any] | None:

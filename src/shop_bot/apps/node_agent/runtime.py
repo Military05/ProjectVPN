@@ -76,27 +76,10 @@ class StubNodeRuntime:
         }
 
     async def health(self) -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "node_id": self.settings.node_agent_node_key,
-            "agent_version": self.settings.node_agent_version,
-            "time": utcnow(),
-        }
+        return _health_payload(self.settings)
 
     async def capabilities(self) -> dict[str, Any]:
-        return {
-            "node_id": self.settings.node_agent_node_key,
-            "supports": {
-                "provision_client": True,
-                "revoke_client": True,
-                "metrics": True,
-                "xui": self.settings.node_agent_runtime_mode == "xui",
-                "direct_xray": False,
-            },
-            "protocols": [self.settings.node_agent_protocol],
-            "transports": [self.settings.node_agent_transport_type or "tcp"],
-            "security": [self.settings.node_agent_security or "none"],
-        }
+        return _capabilities_payload(self.settings, xui=False)
 
     async def status(self) -> dict[str, Any]:
         return {
@@ -127,7 +110,7 @@ class XuiNodeRuntime:
         return _capabilities_payload(self.settings, xui=True)
 
     async def provision_client(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from shop_bot.infrastructure.xui import XuiClient, inbound_numeric_id
+        from shop_bot.infrastructure.xui import XuiClient
         inbound_id = _validate_xui_inbound(payload.get("inbound_id"))
         client = XuiClient(self.settings)
         await client.add_client(
@@ -140,7 +123,7 @@ class XuiNodeRuntime:
         return {"status": "provisioned", "client_uuid": str(payload["client_uuid"]), "remote_client_ref": str(payload["display_name"]), "applied_at": utcnow()}
 
     async def revoke_client(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from shop_bot.infrastructure.xui import XuiClient, inbound_numeric_id
+        from shop_bot.infrastructure.xui import XuiClient
         inbound_id = _validate_xui_inbound(payload.get("inbound_id"))
         client = XuiClient(self.settings)
         deleted = await client.delete_client(
@@ -152,7 +135,7 @@ class XuiNodeRuntime:
         return {"status": "revoked", "client_uuid": str(payload["client_uuid"]), "applied_at": utcnow()}
 
     async def status(self) -> dict[str, Any]:
-        from shop_bot.infrastructure.xui import XuiClient, inbound_metrics, inbound_numeric_id
+        from shop_bot.infrastructure.xui import XuiClient, inbound_metrics
         client = XuiClient(self.settings)
         inbound = await client.get_inbound(inbound_id=self.settings.node_agent_xui_inbound_id or 1)
         active_clients, rx_bytes, tx_bytes = inbound_metrics(inbound)

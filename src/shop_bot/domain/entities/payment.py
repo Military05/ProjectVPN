@@ -205,11 +205,12 @@ class PaymentAttempt:
         payload: dict[str, Any] | None = None,
     ) -> PaymentTransitionResult:
         target = PaymentStatus(status)
-        if self.status in {PaymentStatus.PAID, PaymentStatus.FAILED, PaymentStatus.EXPIRED, PaymentStatus.CANCELLED}:
-            return PaymentTransitionResult.DUPLICATE if self.status is target else PaymentTransitionResult.STALE
-        # Statuses are monotonic in the provider lifecycle.
-        order = {PaymentStatus.CREATED: 0, PaymentStatus.PENDING: 1, PaymentStatus.AUTHORIZED: 2, PaymentStatus.PAID: 3, PaymentStatus.FAILED: 3, PaymentStatus.EXPIRED: 3, PaymentStatus.CANCELLED: 3}
-        if order[target] < order[self.status]:
+        if self.status is target:
+            return PaymentTransitionResult.DUPLICATE
+        if self.status in {
+            PaymentStatus.CREATED,  # Only the creation claim owner may finalize this state.
+            PaymentStatus.PAID, PaymentStatus.FAILED, PaymentStatus.EXPIRED, PaymentStatus.CANCELLED,
+        } or target in {PaymentStatus.CREATED, PaymentStatus.PENDING}:
             return PaymentTransitionResult.STALE
         self.status = target
         if provider_payment_id is not None:

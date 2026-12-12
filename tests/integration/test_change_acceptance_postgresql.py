@@ -1,0 +1,307 @@
+"""Additional acceptance cases from the original CHANGE matrix, isolated per schema."""
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from arq.connections import RedisSettings, create_pool
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from shop_bot.application.commands.recover_payment_events import recover_payment_events
+from shop_bot.application.use_cases.activate_subscription import ActivateSubscription
+from shop_bot.application.use_cases.process_payment import ProcessPayment
+from shop_bot.application.use_cases.sync_nodes import SyncNodeStatus
+from shop_bot.application.use_cases.sync_subscriptions import ReconcileSubscriptions
+from shop_bot.domain.node_health import NodeHealthSnapshot
+from shop_bot.domain.services.subscription_policy import SubscriptionPolicy
+from shop_bot.infrastructure.messaging.arq_queue import ArqJobQueue
+from shop_bot.infrastructure.persistence.repositories.maintenance import MaintenanceRepository
+from shop_bot.infrastructure.persistence.repositories.payments import PaymentRepository
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import metadata, node_status, nodes
+from shop_bot.infrastructure.persistence.sqlalchemy.uow import SqlAlchemyUnitOfWork
+
+DATABASE_URL = os.getenv("PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL")
+pytestmark = [
+    pytest.mark.postgresql,
+    pytest.mark.asyncio,
+    pytest.mark.skipif(not DATABASE_URL, reason="set PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL"),
+]
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    assert DATABASE_URL
+    schema = f"acceptance_{uuid4().hex}"
+    db = create_async_engine(DATABASE_URL, connect_args={"server_settings": {"search_path": schema}})
+    try:
+        async with db.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await conn.run_sync(metadata.create_all)
+        yield db
+    finally:
+        async with db.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await db.dispose()
+
+
+async def _node(engine: AsyncEngine) -> int:
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        node = await uow.nodes.create_node(
+            node_key="test", display_name="Test", api_base_url="https://node.example.test",
+        )
+        await uow.nodes.create_credential(node_id=node["node_id"], key_id="test", shared_secret="test")
+        return node["node_id"]
+
+
+async def test_probe_history_and_token_fencing(engine: AsyncEngine) -> None:
+    node_id = await _node(engine)
+    now = datetime.now(UTC)
+    first = now
+    snapshot = NodeHealthSnapshot.from_payload({
+        "health": {"status": "ok", "agent_version": "1.2"},
+        "capabilities": {"provision": True},
+        "status": {"status": "online", "active_clients": 3, "max_clients": 10},
+        "inbounds": [{"port": 443}],
+    })
+    gateway = AsyncMock()
+    gateway.get_snapshot.side_effect = [snapshot, TimeoutError(), snapshot]
+    sync = SyncNodeStatus(lambda: SqlAlchemyUnitOfWork(engine), gateway, lambda: now)
+    assert (await sync.execute())["synced"] == 1
+    now += timedelta(seconds=59)
+    assert (await sync.execute())["synced"] == 0
+    now += timedelta(seconds=1)
+    assert (await sync.execute())["offline"] == 1
+    failed = now
+    async with engine.connect() as conn:
+        for table in (node_status, nodes):
+            row = (await conn.execute(select(table))).mappings().one()
+            assert (row["last_seen_at"], row["last_failed_at"], row["last_checked_at"]) == (first, failed, failed)
+        assert row["status"] == "offline"
+        status = (await conn.execute(select(node_status))).mappings().one()
+        assert status["metrics"]["active_clients"] == status["active_clients"] == 3
+        assert status["max_clients"] == 10 and status["agent_version"] == "1.2"
+        assert status["capabilities"] == snapshot.capabilities
+        assert status["inbounds"] == list(snapshot.inbounds)
+
+    now += timedelta(seconds=60)
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        old, = await uow.nodes.claim_due_probe_targets(now, now)
+    assert (await sync.execute(node_id=node_id))["synced"] == 0
+    now += timedelta(seconds=31)
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        new, = await uow.nodes.claim_due_probe_targets(now, now)
+    assert old.lease_token != new.lease_token
+    now += timedelta(seconds=31)
+    # Expiry alone is not a fence: a late owner may finish until a successor claims.
+    assert await sync._probe(new) == "online"
+    gateway.get_snapshot.side_effect = TimeoutError("late")
+    assert await sync._probe(old) is None
+    async with engine.connect() as conn:
+        for table in (node_status, nodes):
+            row = (await conn.execute(select(table))).mappings().one()
+            assert (row["last_seen_at"], row["last_failed_at"]) == (now, failed)
+        assert row["status"] == "online" and row["last_error"] is None
+
+
+async def test_hundred_node_batch_limits_concurrent_probes(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(text("""
+            INSERT INTO nodes (node_key, display_name, api_base_url)
+            SELECT 'n' || i, 'test', 'https://node.example.test' FROM generate_series(1, 100) i
+        """))
+        await conn.execute(text("INSERT INTO node_status (node_id) SELECT node_id FROM nodes"))
+        await conn.execute(text("""
+            INSERT INTO node_credentials (node_id, key_id, shared_secret)
+            SELECT node_id, 'test', 'test' FROM nodes
+        """))
+    active = peak = 0
+    ten_started = asyncio.Event()
+
+    async def probe(**kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        if active == 10:
+            ten_started.set()
+        await asyncio.wait_for(ten_started.wait(), 10)
+        await asyncio.sleep(0)
+        active -= 1
+        return NodeHealthSnapshot.from_payload({"health": {"status": "ok"}, "status": {"status": "online"}})
+
+    use_case = SyncNodeStatus(
+        lambda: SqlAlchemyUnitOfWork(engine), SimpleNamespace(get_snapshot=probe), lambda: datetime.now(UTC),
+    )
+    assert await use_case.execute() == {"status": "ok", "synced": 100, "offline": 0}
+    assert peak == 10
+
+
+def _event(key: str, **fields):
+    return dict(
+        payment_order_id=None, payment_attempt_id=None, provider="first", event_type="payment.failed",
+        event_key=key, status="received", payload={}, occurred_at=datetime.now(UTC),
+    ) | fields
+
+
+async def test_same_event_key_is_scoped_to_provider(engine: AsyncEngine) -> None:
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        first = await uow.payments.create_payment_event(**_event("shared"))
+        second = await uow.payments.create_payment_event(**_event("shared", provider="other"))
+        duplicate = await uow.payments.create_payment_event(**_event("shared", provider="other"))
+        assert first["payment_event_id"] != second["payment_event_id"]
+        assert second["payment_event_id"] == duplicate["payment_event_id"]
+
+
+async def _orders(engine: AsyncEngine, count: int) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO users (name_or_nick) VALUES ('customer')"))
+        await conn.execute(text("INSERT INTO tariffs (tariff_name) VALUES ('month')"))
+        await conn.execute(text("""
+            INSERT INTO payment_orders (user_id, tariff_id, provider, status, amount_minor,
+                                        currency, requested_period_days, idempotency_key)
+            SELECT 1, 1, 'first', 'pending', 9900, 'RUB', 30, 'key-' || i
+            FROM generate_series(1, :count) i
+        """), {"count": count})
+
+
+async def test_admin_can_page_through_150_simultaneous_orders(engine: AsyncEngine) -> None:
+    await _orders(engine, 150)
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        ids = []
+        for offset in range(0, 150, 50):
+            window = await uow.payments.list_orders(limit=51, offset=offset)
+            assert (len(window) > 50) == (offset < 100)
+            ids.extend(row["payment_order_id"] for row in window[:50])
+        assert ids == list(range(150, 0, -1))
+
+
+@pytest.mark.parametrize("later", ["failed", "paid"])
+async def test_two_workers_settle_once(engine: AsyncEngine, later: str) -> None:
+    await _orders(engine, 1)
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        await uow.payments.create_attempt(
+            payment_order_id=1, provider="first", provider_payment_id="invoice", status="pending",
+            payment_url="https://pay.example.test", payload={},
+        )
+        for key, status in [("winner", "paid"), ("later", later)]:
+            await uow.payments.create_payment_event(**_event(
+                key, payment_order_id=1, payment_attempt_id=1, provider_payment_id="invoice",
+                payment_status=status, event_type=f"payment.{status}", amount_minor=9900,
+                currency="RUB", payload={"key": key},
+            ))
+
+    order_locked = asyncio.Event()
+    contender_ready = asyncio.Event()
+
+    class RacingPayments(PaymentRepository):
+        async def get_order_entity(self, order_id, *, for_update=False):
+            assert for_update
+            if order_locked.is_set():
+                contender_ready.set()
+                return await super().get_order_entity(order_id, for_update=True)
+            row = await super().get_order_entity(order_id, for_update=True)
+            order_locked.set()
+            await contender_ready.wait()
+            return row
+
+    class RacingUow(SqlAlchemyUnitOfWork):
+        async def __aenter__(self):
+            await super().__aenter__()
+            self.payments = RacingPayments(self.connection)
+            return self
+
+    queue = AsyncMock()
+    case = ProcessPayment(
+        lambda: RacingUow(engine), ActivateSubscription(SubscriptionPolicy()), queue,
+        lambda: datetime.now(UTC),
+    )
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        group.create_task(case.execute(payment_event_id=1))
+        await order_locked.wait()
+        contender = group.create_task(case.execute(payment_event_id=2))
+
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        order = await uow.payments.get_order_entity(1)
+        attempt = await uow.payments.get_attempt_entity(1)
+        assert order.status == attempt.status == "paid"
+        assert attempt.payload == {"key": "winner"}
+        assert attempt.provider_payment_id == "invoice" and attempt.payment_url == "https://pay.example.test"
+        assert await uow.connection.scalar(text("SELECT count(*) FROM subscription_periods")) == 1
+        if later == "failed":
+            event = await uow.payments.get_event_entity(2)
+            assert contender.result() == {"status": "ignored"}
+            assert event.status == "ignored" and "stale" in event.error_message
+    queue.enqueue.assert_awaited_once()
+
+
+async def test_two_reconcilers_on_100k_consistent_subscriptions(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        for query in (
+            "INSERT INTO users (name_or_nick) SELECT 'u-' || i FROM generate_series(1,100000) i",
+            "INSERT INTO tariffs (tariff_name) VALUES ('month')",
+            "INSERT INTO servers (server_name, host) VALUES ('test', 'example.test')",
+            "INSERT INTO server_endpoints (server_id, protocol, port) VALUES (1, 'vless', 443)",
+            """INSERT INTO subscriptions (user_id, tariff_id, status)
+               SELECT user_id, 1, 'active' FROM users""",
+            """INSERT INTO subscription_periods (subscription_id, starts_at, expires_at, is_paid)
+               SELECT subscription_id, now(), now() + interval '30 days', true FROM subscriptions""",
+            """INSERT INTO vpn_configurations
+               (subscription_id, server_endpoint_id, client_uuid, display_name, status)
+               SELECT subscription_id, 1, gen_random_uuid(), 'test', 'active' FROM subscriptions""",
+        ):
+            await conn.execute(text(query))
+        assert await conn.scalar(text("SELECT count(*) FROM vpn_configurations")) == 100_000
+
+    queue = AsyncMock()
+    case = ReconcileSubscriptions(lambda: SqlAlchemyUnitOfWork(engine), queue, lambda: datetime.now(UTC))
+    # Start a second actual worker while the first holds the durable maintenance lease.
+    class Overlap(MaintenanceRepository):
+        async def list_reconciliation_anomalies(self, **kwargs):
+            assert await case.execute() == {"status": "already_running"}
+            return await super().list_reconciliation_anomalies(**kwargs)
+
+    class Leader(SqlAlchemyUnitOfWork):
+        async def __aenter__(self):
+            await super().__aenter__()
+            self.maintenance = Overlap(self.connection)
+            return self
+
+    result = await ReconcileSubscriptions(lambda: Leader(engine), queue, lambda: datetime.now(UTC)).execute()
+    assert result["status"] == "completed" and result["processed_anomalies"] == 0
+    queue.enqueue.assert_not_awaited()
+
+
+@pytest.mark.skipif(not os.getenv("REDIS_URL"), reason="set REDIS_URL for queue recovery")
+async def test_lost_redis_delivery_recovers_from_postgresql(engine: AsyncEngine) -> None:
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        event = await uow.payments.create_payment_event(**_event("recover"))
+    queue_name = f"acceptance-{uuid4().hex}"
+    redis = await create_pool(RedisSettings.from_dsn(os.environ["REDIS_URL"]))
+    container = SimpleNamespace(
+        uow=lambda: SqlAlchemyUnitOfWork(engine),
+        job_queue=ArqJobQueue(redis, queue_name=queue_name),
+    )
+
+    async def lose_test_queue():
+        # Simulate lost Redis state without flushing any other queue in this database.
+        ids = await redis.zrange(queue_name, 0, -1)
+        await redis.delete(queue_name, *(b"arq:job:" + job_id for job_id in ids))
+
+    try:
+        assert await recover_payment_events(container) == {"enqueued": 1}
+        await lose_test_queue()
+        assert not await redis.queued_jobs(queue_name=queue_name)
+        assert await recover_payment_events(container) == {"enqueued": 1}
+        recovered, = await redis.queued_jobs(queue_name=queue_name)
+        assert recovered.function == "process_payment_event"
+        assert recovered.args == (event["payment_event_id"],)
+    finally:
+        await lose_test_queue()
+        await redis.aclose()

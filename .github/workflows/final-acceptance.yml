@@ -53,6 +53,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
       REDIS_URL: redis://127.0.0.1:6379/0
       PROJECTVPN_CHANGE03_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
+      PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
       PROJECTVPN_CHANGE12_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
       PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
     steps:
@@ -138,7 +139,7 @@ jobs:
           exit 1
       - name: Smoke runtime services and admin UI
         run: |
-          test "$(docker compose exec -T postgres psql -U shopbot -d shopbot -tAc 'SELECT version_num FROM alembic_version')" = "20260913_0010"
+          test "$(docker compose exec -T postgres psql -U shopbot -d shopbot -tAc 'SELECT version_num FROM alembic_version')" = "20261212_0011"
           test "$(docker compose exec -T redis redis-cli ping)" = "PONG"
           curl --fail --silent --show-error http://127.0.0.1:8080/health/live | grep -q '"status":"ok"'
           curl --fail --silent --show-error http://127.0.0.1:8080/health/ready | grep -q '"status":"ready"'

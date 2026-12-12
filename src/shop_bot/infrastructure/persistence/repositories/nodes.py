@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
-from dataclasses import dataclass
-from datetime import timedelta
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Select, bindparam, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from shop_bot.core.exceptions import ConflictError
 
 from shop_bot.domain.entities.node import Node, NodeTask
+from shop_bot.domain.node_health import NodeProbeClaim
 from shop_bot.infrastructure.persistence.sqlalchemy.mappers import node_from_row, node_task_from_row
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     node_credentials,
@@ -21,13 +20,6 @@ from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     node_tasks,
     nodes,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class NodeProbeClaim:
-    node_id: int
-    lease_token: UUID
-    node: Mapping[str, Any]
 
 
 class NodeRepository:
@@ -60,6 +52,7 @@ class NodeRepository:
         row = result.mappings().first()
         if row is None:
             raise ConflictError("Node with the same key already exists")
+        await self.connection.execute(node_status.insert().values(node_id=row["node_id"]))
         return row
 
     async def list_nodes(self, limit: int = 100, offset: int = 0) -> list[Mapping[str, Any]]:
@@ -137,135 +130,90 @@ class NodeRepository:
         )
         return result.mappings().first()
 
-    async def upsert_node_status(
+    async def claim_due_probe_targets(
+        self,
+        now: datetime,
+        due_before: datetime,
+        limit: int = 100,
+        lease_seconds: int = 30,
+        *,
+        node_id: int | None = None,
+    ) -> list[NodeProbeClaim]:
+        query = (
+            select(nodes)
+            .join(node_status, nodes.c.node_id == node_status.c.node_id)
+            .where(
+                node_status.c.probe_lease_expires_at.is_(None)
+                | (node_status.c.probe_lease_expires_at <= now)
+            )
+            .order_by(node_status.c.last_checked_at.asc().nullsfirst(), nodes.c.node_id)
+            .with_for_update(of=node_status, skip_locked=True)
+            .limit(limit)
+        )
+        if node_id is None:
+            query = query.where(
+                nodes.c.is_enabled.is_(True),
+                node_status.c.last_checked_at.is_(None)
+                | (node_status.c.last_checked_at <= due_before),
+            )
+        else:
+            # Manual probes may check a disabled node but cannot steal an active lease.
+            query = query.where(nodes.c.node_id == node_id)
+
+        rows = (await self.connection.execute(query)).mappings().all()
+        claims = [NodeProbeClaim(int(row["node_id"]), uuid4(), row) for row in rows]
+        if claims:
+            await self.connection.execute(
+                update(node_status)
+                .where(node_status.c.node_id == bindparam("target_id"))
+                .values(
+                    probe_lease_token=bindparam("token"),
+                    probe_lease_expires_at=now + timedelta(seconds=lease_seconds),
+                ),
+                [{"target_id": c.node_id, "token": c.lease_token} for c in claims],
+            )
+        return claims
+
+    async def finalize_probe(
         self,
         *,
         node_id: int,
+        lease_token: UUID,
         health_status: str,
-        agent_version: str | None,
+        completed_at: datetime,
+        last_seen_at: datetime | None,
+        last_error: str | None,
         capabilities: dict[str, Any],
         metrics: dict[str, Any],
         status_payload: dict[str, Any],
         inbounds: list[dict[str, Any]],
-        last_seen_at: datetime | None = None,
-        last_error: str | None = None,
-        last_checked_at: datetime | None = None,
-        last_failed_at: datetime | None = None,
-    ) -> None:
-        checked_at = last_checked_at or last_seen_at or datetime.now(UTC)
-        statement = (
-            pg_insert(node_status)
-            .values(
-                node_id=node_id,
-                health_status=health_status,
-                agent_version=agent_version,
-                capabilities=capabilities,
-                metrics=metrics,
-                status_payload=status_payload,
-                inbounds=inbounds,
-                last_seen_at=last_seen_at,
-                last_checked_at=checked_at,
-                last_failed_at=last_failed_at,
-                updated_at=checked_at,
-            )
-            .on_conflict_do_update(
-                index_elements=[node_status.c.node_id],
-                set_={
-                    "health_status": health_status,
-                    "agent_version": agent_version,
-                    "capabilities": capabilities,
-                    "metrics": metrics,
-                    "status_payload": status_payload,
-                    "inbounds": inbounds,
-                    "last_seen_at": last_seen_at,
-                    "last_checked_at": checked_at,
-                    "last_failed_at": last_failed_at,
-                    "active_clients": metrics.get("active_clients"),
-                    "max_clients": metrics.get("max_clients"),
-                    "updated_at": checked_at,
-                },
-            )
-        )
-        await self.connection.execute(statement)
-        await self.connection.execute(
-            update(nodes)
-            .where(nodes.c.node_id == node_id)
-            .values(
-                status=health_status,
-                last_seen_at=last_seen_at,
-                last_checked_at=checked_at,
-                last_failed_at=last_failed_at,
-                updated_at=checked_at,
-                last_error=last_error,
-            )
-        )
+        agent_version: str | None,
+    ) -> bool:
+        common: dict[str, Any] = {"last_checked_at": completed_at, "updated_at": completed_at}
+        telemetry: dict[str, Any] = {}
+        if last_seen_at is not None:
+            common["last_seen_at"] = last_seen_at
+            telemetry = {
+                "agent_version": agent_version, "capabilities": capabilities,
+                "metrics": metrics, "status_payload": status_payload, "inbounds": inbounds,
+                "active_clients": metrics.get("active_clients"), "max_clients": metrics.get("max_clients"),
+            }
+        if last_error is not None or health_status == "offline":
+            common["last_failed_at"] = completed_at
 
-    async def mark_node_unreachable(self, node_id: int, *, error_message: str, seen_at: datetime) -> None:
-        await self.connection.execute(
-            update(nodes)
-            .where(nodes.c.node_id == node_id)
-            .values(status="offline", last_error=error_message, updated_at=seen_at)
-        )
-        await self.connection.execute(
-            pg_insert(node_status).values(node_id=node_id, health_status="offline", last_checked_at=seen_at, last_failed_at=seen_at, updated_at=seen_at)
-            .on_conflict_do_update(index_elements=[node_status.c.node_id], set_={"health_status": "offline", "last_checked_at": seen_at, "last_failed_at": seen_at, "updated_at": seen_at})
-        )
-
-    async def touch_node_success(self, node_id: int, *, seen_at: datetime) -> None:
-        await self.connection.execute(
-            update(nodes)
-            .where(nodes.c.node_id == node_id)
-            .values(status="online", last_seen_at=seen_at, updated_at=seen_at, last_error=None)
-        )
-        await self.connection.execute(
+        result = await self.connection.execute(
             update(node_status)
-            .where(node_status.c.node_id == node_id)
-            .values(health_status="online", last_seen_at=seen_at, updated_at=seen_at)
-        )
-
-    async def claim_due_probe_targets(self, now: datetime, due_before: datetime, limit: int = 100, lease_seconds: int = 30) -> list[NodeProbeClaim]:
-        result = await self.connection.execute(
-            select(node_status, nodes)
-            .join(nodes, nodes.c.node_id == node_status.c.node_id)
-            .where(nodes.c.is_enabled.is_(True))
-            .where((node_status.c.last_checked_at.is_(None)) | (node_status.c.last_checked_at <= due_before))
-            .where((node_status.c.probe_lease_expires_at.is_(None)) | (node_status.c.probe_lease_expires_at <= now))
-            .order_by(node_status.c.last_checked_at.asc().nullsfirst(), nodes.c.node_id.asc())
-            .with_for_update(skip_locked=True)
-            .limit(limit)
-        )
-        claims: list[NodeProbeClaim] = []
-        for row in result.mappings().all():
-            node_id = int(row["node_id"])
-            token = uuid4()
-            await self.connection.execute(
-                update(node_status).where(node_status.c.node_id == node_id).values(
-                    probe_lease_token=token,
-                    probe_lease_expires_at=now + timedelta(seconds=lease_seconds),
-                )
-            )
-            claims.append(NodeProbeClaim(node_id=node_id, lease_token=token, node=row))
-        return claims
-
-    async def finalize_probe(self, *, node_id: int, lease_token: UUID, health_status: str, completed_at: datetime, last_seen_at: datetime | None, last_error: str | None, capabilities: dict[str, Any], metrics: dict[str, Any], status_payload: dict[str, Any], inbounds: list[dict[str, Any]], agent_version: str | None) -> bool:
-        result = await self.connection.execute(
-            update(node_status).where(node_status.c.node_id == node_id, node_status.c.probe_lease_token == lease_token).values(
-                health_status=health_status, agent_version=agent_version, capabilities=capabilities,
-                metrics=metrics, status_payload=status_payload, inbounds=inbounds,
-                last_seen_at=last_seen_at, last_checked_at=completed_at,
-                last_failed_at=completed_at if last_error else None,
-                active_clients=metrics.get("active_clients"), max_clients=metrics.get("max_clients"),
-                probe_lease_token=None, probe_lease_expires_at=None, updated_at=completed_at,
+            .where(node_status.c.node_id == node_id, node_status.c.probe_lease_token == lease_token)
+            .values(
+                health_status=health_status, probe_lease_token=None, probe_lease_expires_at=None,
+                **common, **telemetry,
             )
         )
         if result.rowcount != 1:
             return False
         await self.connection.execute(
-            update(nodes).where(nodes.c.node_id == node_id).values(
-                status=health_status, last_checked_at=completed_at,
-                last_failed_at=completed_at if last_error else None,
-                last_seen_at=last_seen_at, last_error=last_error, updated_at=completed_at,
-            )
+            update(nodes).where(nodes.c.node_id == node_id)
+            .values(status=health_status, last_error=last_error, **common)
         )
         return True
 

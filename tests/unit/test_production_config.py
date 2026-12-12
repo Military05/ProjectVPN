@@ -157,3 +157,12 @@ def test_production_requires_xui_credentials_for_active_xui_runtime() -> None:
 def test_production_rejects_obvious_database_password() -> None:
     with pytest.raises(ValidationError, match="default database password"):
         safe_production_settings(database_url="postgresql+asyncpg://shopbot:shopbot@postgres:5432/shopbot")
+
+
+def test_xui_inbound_must_be_positive_in_all_environments() -> None:
+    for value in ("main-vless", "0", "-1"):
+        with pytest.raises(ValidationError, match="NODE_AGENT_INBOUND_ID"):
+            safe_production_settings(node_agent_inbound_id=value)
+        with pytest.raises(ValidationError, match="NODE_AGENT_INBOUND_ID"):
+            Settings(node_agent_runtime_mode="xui", node_agent_inbound_id=value)
+    assert safe_production_settings(node_agent_inbound_id=" 1 ").node_agent_xui_inbound_id == 1

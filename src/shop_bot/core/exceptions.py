@@ -20,3 +20,7 @@ class WebhookAuthenticationError(ShopBotError):
 
 class WebhookPayloadError(ShopBotError):
     """Incoming payment webhook payload is malformed or unusable."""
+
+
+class PaymentEventUnavailable(ShopBotError):
+    """The previous schema still reserves this key for another provider."""

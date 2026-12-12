@@ -60,11 +60,15 @@ class NodeApiClient:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in {404, 405}:
                 raise
-        health, capabilities, status_payload = await asyncio.gather(
-            self.get_health(node=node, credential=credential),
-            self.get_capabilities(node=node, credential=credential),
-            self.get_status(node=node, credential=credential),
-        )
+        # Wait for the whole legacy probe even if one call fails. Otherwise
+        # detached requests could accumulate outside the bounded worker pool.
+        async with asyncio.TaskGroup() as group:
+            health_task = group.create_task(self.get_health(node=node, credential=credential))
+            capabilities_task = group.create_task(self.get_capabilities(node=node, credential=credential))
+            status_task = group.create_task(self.get_status(node=node, credential=credential))
+        health = health_task.result()
+        capabilities = capabilities_task.result()
+        status_payload = status_task.result()
         return NodeHealthSnapshot.from_payload(
             {
                 "health": health,
@@ -72,8 +76,8 @@ class NodeApiClient:
                 "status": status_payload,
                 "agent_version": health.get("agent_version"),
                 "metrics": {
-                    "active_clients": status_payload.get("active_clients", 0),
-                    "max_clients": status_payload.get("max_clients", 0),
+                    "active_clients": status_payload.get("active_clients"),
+                    "max_clients": status_payload.get("max_clients"),
                     "load": status_payload.get("load", {}),
                     "traffic": status_payload.get("traffic", {}),
                 },

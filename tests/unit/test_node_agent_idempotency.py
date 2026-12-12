@@ -458,3 +458,21 @@ async def test_initialize_removes_legacy_time_pruning_index(tmp_path) -> None:
             ("idx_node_operation_journal_status_updated",),
         ).fetchone()
     assert index is None
+
+
+@pytest.mark.asyncio
+async def test_verified_request_rejects_non_numeric_xui_inbound_before_runtime(tmp_path) -> None:
+    journal = NodeOperationJournal(str(tmp_path / "journal.sqlite3"), lease_seconds=30)
+    await journal.initialize()
+    runtime = RuntimeSpy()
+    payload = provision_payload() | {"inbound_id": "main-vless"}
+    request = make_request(
+        body=orjson.dumps(payload), path="/agent/clients/provision", journal=journal, runtime=runtime,
+    )
+    request.app.state.settings.node_agent_runtime_mode = "xui"
+    with pytest.raises(HTTPException) as exc:
+        await _execute_operation(
+            request=request, verified=verified("op-key"), payload=payload, operation="provision",
+        )
+    assert exc.value.status_code == 422
+    assert runtime.calls == []

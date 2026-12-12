@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, HttpUrl
 
 from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading
 
@@ -124,15 +124,26 @@ class AgentSnapshotResponse(BaseModel):
     inbounds: list[AgentInboundStatus] = Field(default_factory=list)
 
 
+def _iso_instant(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or "T" not in value.upper():
+        raise ValueError("An ISO 8601 timestamp is required")
+    return datetime.fromisoformat(value)
+
+
+ExpiryInstant = Annotated[AwareDatetime, BeforeValidator(_iso_instant)]
+
+
 class AgentExpiryClient(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
     client_uuid: UUID
     inbound_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
-    vpn_configuration_id: int = Field(strict=True, gt=0)
-    server_endpoint_id: int = Field(strict=True, gt=0)
-    vpn_generation: int = Field(strict=True, gt=0)
-    expiry_revision: int = Field(strict=True, ge=0)
+    vpn_configuration_id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    server_endpoint_id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    vpn_generation: int = Field(strict=True, gt=0, le=2**63 - 1)
+    expiry_revision: int = Field(strict=True, ge=0, le=2**63 - 1)
 
     def to_domain(self) -> ExpiryClient:
         return ExpiryClient(**self.model_dump())
@@ -146,21 +157,14 @@ class AgentExpiryRequest(BaseModel):
 
 
 class AgentUpdateRequest(AgentExpiryRequest):
-    expires_at: AwareDatetime
-
-    @field_validator("expires_at", mode="before")
-    @classmethod
-    def validate_iso_time(cls, value: Any) -> Any:
-        if not isinstance(value, (str, datetime)):
-            raise ValueError("An ISO 8601 timestamp is required")
-        return value
+    expires_at: ExpiryInstant
 
 
 class AgentExpiryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
     client: AgentExpiryClient
-    expires_at: AwareDatetime
+    expires_at: ExpiryInstant
     outcome: Literal["read", "unchanged", "updated"]
 
     def to_domain(self) -> ExpiryReading:

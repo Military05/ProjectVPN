@@ -69,6 +69,15 @@ jobs:
           python -m pip check
       - name: Isolate migration tests that recreate the public schema
         run: docker exec "${{ job.services.postgres.id }}" createdb -U shopbot projectvpn_migration
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check admin views across date boundaries
+        env:
+          TZ: America/Los_Angeles
+        run: |
+          node --check src/shop_bot/apps/api/static/admin/assets/app.js
+          node --test tests/*.test.cjs
       - name: Run every test against real services
         run: python -m pytest -q --junitxml=pytest-results.xml
       - name: Require zero failures and zero skipped tests

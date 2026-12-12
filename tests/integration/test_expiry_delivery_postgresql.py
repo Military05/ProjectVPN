@@ -453,3 +453,148 @@ async def test_operator_actions_require_reason_have_audit_and_are_read_only_unti
         """))).all()
         assert records == [("vpn_expiry_check_requested", "Сверка продления"),
                            ("vpn_expiry_retry_requested", "Обращение клиента")]
+
+
+@pytest.mark.parametrize("finish_first", [False, True], ids=["reading", "confirmed"])
+async def test_late_write_after_lease_loss_forces_fresh_read(issued, monkeypatch, finish_first):
+    """The newer worker may have already read the right value when an old write arrives."""
+    shop = issued
+    sync = shop.services.sync_vpn_expiry
+    old_started, release_old = asyncio.Event(), asyncio.Event()
+    new_read, release_new = asyncio.Event(), asyncio.Event()
+    send = XuiPanelAdapter.update_client
+
+    async def delayed(self, change):
+        if change.client.expiry_revision == 2:
+            old_started.set()
+            await release_old.wait()
+        result = await send(self, change)
+        if change.client.expiry_revision == 3:
+            new_read.set()
+            await release_new.wait()
+        return result
+
+    monkeypatch.setattr(XuiPanelAdapter, "update_client", delayed)
+    await shop.buy()
+    older, = await shop.due()
+    first = asyncio.create_task(sync.execute(task_id=older))
+    try:
+        await asyncio.wait_for(old_started.wait(), 3)
+        shop.clock.advance(seconds=sync.lease_seconds + 1)
+        await shop.buy()
+        newer, = await shop.due()
+        second = asyncio.create_task(sync.execute(task_id=newer))
+        await asyncio.wait_for(new_read.wait(), 3)
+        if finish_first:
+            release_new.set()
+            assert (await second)["status"] == "succeeded"
+        release_old.set()
+        assert (await first)["status"] == "stale_attempt"
+    finally:
+        release_new.set()
+        release_old.set()
+    if not finish_first:
+        assert (await second)["status"] == "stale_attempt"
+    await shop.drain()
+    final = await shop.state()
+    assert final.status == "confirmed" and final.expiry_revision == 4
+    expected = (START + MONTH * 3).replace(microsecond=123000)
+    assert final.observed_expires_at == expected
+    client, = shop.panel.clients.values()
+    assert client["expiryTime"] == xui._expiry_milliseconds(expected)
+    assert not await shop.due()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_remapped_inbound_during_read_cannot_confirm_or_trigger_cleanup(issued, monkeypatch, missing):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    read = XuiPanelAdapter.read_expiry
+    if missing:
+        shop.panel.clients.clear()
+    else:
+        shift_panel(shop, 3)
+
+    async def remap(self, client):
+        async with shop.engine.begin() as conn:
+            await conn.execute(text("update server_endpoints set local_inbound_id='2'"))
+        return await read(self, client)
+
+    monkeypatch.setattr(XuiPanelAdapter, "read_expiry", remap)
+    assert await asyncio.wait_for(scanner.check(1, repair=True), 3) == "stale"
+    assert (await shop.state()).last_error == "expiry_wrong_endpoint"
+    assert (await shop.state()).observed_at == START
+    assert not shop.queue.items and not await shop.due()
+    async with shop.engine.begin() as conn:
+        await conn.execute(text("update server_endpoints set local_inbound_id='1'"))
+    monkeypatch.setattr(XuiPanelAdapter, "read_expiry", read)
+    if missing:
+        shop.clock.advance(seconds=1)
+        assert await scanner.check(1, repair=True) == "expiry_client_missing"
+        assert not shop.queue.items
+        assert (await shop.dashboard()).vpn_configuration is not None
+
+
+async def test_empty_first_page_without_read_slots_still_advances_on_restart(issued, customer_factory):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    await shop.buy(user=await customer_factory())
+    await shop.drain()
+    shop.clock.advance(hours=7)
+    async with shop.engine.begin() as conn:
+        await conn.execute(text("update subscription_periods set is_paid=false where subscription_id=1"))
+    scanner.scan_size = 1
+    before = shop.panel.reads
+    assert (await scanner.execute())["no_access"] == 1
+    assert shop.panel.reads == before
+    async with shop.container.uow() as uow:
+        assert await uow.expiry_scan.cursor() == 1
+    restart = replace(scanner)
+    assert (await restart.execute())["confirmed"] == 1
+    assert shop.panel.reads == before + 1
+    async with shop.container.uow() as uow:
+        assert await uow.expiry_scan.cursor() == 2
+    assert not await shop.due()
+
+
+@pytest.mark.parametrize("issued", [True], indirect=True, ids=["node"])
+@pytest.mark.parametrize("mode,allowed", [("off", True), ("report", True), ("repair", False)])
+async def test_paused_or_excluded_node_retains_work_and_journal(issued, mode, allowed):
+    shop = issued
+    await shop.buy()
+    task_id, = await shop.due()
+    settings = shop.container.settings.model_copy(update={
+        "vpn_expiry_mode": mode, "vpn_expiry_node_ids": [1] if allowed else [2],
+    })
+    paused, _ = bootstrap._build_application_services(
+        settings=settings, engine=shop.engine, payment_registry=None,
+        panel_adapter=XuiPanelAdapter(settings), job_queue=shop.queue,
+    )
+    before = shop.panel.reads
+    sync = paused.sync_vpn_expiry
+    assert (await sync.execute(task_id=task_id))["status"] == "disabled"
+    assert (await sync.recover(stale=False))["queued"] == 0
+    assert (await paused.retire_node_journal_records.execute(expiry=True))["selected"] == 0
+    assert (await paused.reconcile_vpn_expiry.check(1, repair=True)) == "disabled"
+    assert await shop.due() == [task_id]
+    assert shop.panel.reads == before and len(shop.panel.writes) == 1
+    await shop.drain()
+    assert (await shop.state()).status == "confirmed"
+    assert (await shop.services.retire_node_journal_records.execute(expiry=True))["marked"] == 2
+
+
+async def test_two_workers_share_fixed_budgets_even_across_a_clock_rollback(issued):
+    shop = issued
+    now = shop.clock()
+
+    async def take(when, repair):
+        async with shop.container.uow() as uow:
+            return await uow.expiry_scan.reserve(now=when, repair=repair, limit=1 if repair else 3)
+
+    attempts = await asyncio.gather(*(take(now, False) for _ in range(9)))
+    assert sum(attempts) == 3
+    assert sum(await asyncio.gather(*(take(now, True) for _ in range(4)))) == 1
+    assert await take(now + timedelta(minutes=1), False)
+    assert not await take(now, False)
+    assert not await take(now, True)
+    assert await take(now + timedelta(minutes=1), True)

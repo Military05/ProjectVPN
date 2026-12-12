@@ -269,6 +269,7 @@ class VpnExpiryRepository(Protocol):
 
     async def require_read(
         self, snapshot: VpnExpiryState, *, reason: str, now: datetime,
+        supersede_attempt: int | None = None,
     ) -> bool: ...
 
     async def fail(
@@ -277,7 +278,9 @@ class VpnExpiryRepository(Protocol):
 
     async def bind_journal(self, task: VpnExpiryTask, node_id: int) -> bool: ...
 
-    async def list_terminal_unretired_tasks(self, limit: int = 100) -> list[VpnExpiryTask]: ...
+    async def list_terminal_unretired_tasks(
+        self, *, node_ids: frozenset[int], limit: int = 100,
+    ) -> list[VpnExpiryTask]: ...
 
     async def mark_task_journal_retired(
         self, *, task_id: int, idempotency_key: str, retired_at: datetime,
@@ -339,7 +342,9 @@ class VpnRepository(Protocol):
         subscription_id: int,
     ) -> VpnConfiguration | None: ...
 
-    async def get_configuration_with_endpoint(self, vpn_configuration_id: int) -> Row | None: ...
+    async def get_configuration_with_endpoint(
+        self, vpn_configuration_id: int, *, lock_endpoint: bool = False,
+    ) -> Row | None: ...
 
     async def add_entity(self, configuration: VpnConfiguration) -> VpnConfiguration: ...
 

@@ -215,7 +215,36 @@ def test_update_contract_requires_utc_instant_and_only_expiry():
         AgentUpdateRequest(**body, expires_at=NEW, enable=True)
     with pytest.raises(ValidationError):
         AgentUpdateRequest(**body, expires_at=NEW.replace(tzinfo=None))
+    for value in ("1700000000", "1700000000000", 1700000000000):
+        with pytest.raises(ValidationError):
+            AgentUpdateRequest(**body, expires_at=value)
+    with pytest.raises(ValidationError):
+        AgentExpiryClient.model_validate({**body["client"].model_dump(), "expiry_revision": 2**63})
+    assert AgentUpdateRequest(**body, expires_at=NEW.isoformat()).expires_at == NEW
     with pytest.raises(DomainValidationError):
         UpdateClient(REF, NEW.replace(tzinfo=None))
     with pytest.raises(RuntimeError, match="Missing"):
         xui._expiry_milliseconds(None)
+
+
+@pytest.mark.parametrize("operation", ["update_client", "revoke"])
+async def test_crashed_expiry_owner_retires_only_after_newer_request_fences_it(tmp_path, operation):
+    journal = NodeOperationJournal(str(tmp_path / "test.db"), lease_seconds=20)
+    await journal.initialize()
+
+    async def claim(rev, op, after):
+        return await journal.claim(
+            idempotency_key=f"test:{rev}", request_hash=str(rev), operation=op,
+            client_uuid=str(REF.client_uuid), inbound_id="7", vpn_generation=1, expiry_revision=rev,
+            now=OLD + timedelta(seconds=after),
+        )
+
+    owner = await claim(1, "update_client", 0)
+    assert (await claim(2, operation, 19)).kind == JournalClaimKind.IN_PROGRESS
+    assert await journal.retire("test:1") == "operation_in_progress"
+    newer = await claim(2, operation, 20)
+    assert newer.owner_token
+    assert not await journal.complete(idempotency_key="test:1", owner_token=owner.owner_token, response={})
+    assert await journal.retire("test:1") == "retired"
+    assert await journal.complete(idempotency_key="test:2", owner_token=newer.owner_token, response={})
+    assert (await claim(1, "update_client", 21)).kind == JournalClaimKind.STALE

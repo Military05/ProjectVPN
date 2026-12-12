@@ -211,6 +211,18 @@ class NodeOperationJournal:
                         ):
                             connection.execute("COMMIT")
                             return JournalClaim(JournalClaimKind.STALE)
+                # This revision (or revoke) now fences earlier calls. Release
+                # only expired owners for the same client, so their terminal
+                # shop tasks can retire even if the agent crashed mid-call.
+                connection.execute(
+                    """UPDATE node_operation_journal
+                       SET status='retryable', owner_token=NULL, lease_expires_at=NULL,
+                           last_error='superseded', updated_at=?
+                       WHERE client_uuid=? AND inbound_id=? AND idempotency_key<>?
+                         AND operation='update_client' AND status='in_progress'
+                         AND lease_expires_at<=?""",
+                    (now_text, client_uuid, inbound_id, idempotency_key, now_text),
+                )
                 connection.execute(
                     "INSERT OR REPLACE INTO node_expiry_versions VALUES (?,?,?,?,?,?)",
                     (client_uuid, inbound_id, vpn_generation, expiry_revision,

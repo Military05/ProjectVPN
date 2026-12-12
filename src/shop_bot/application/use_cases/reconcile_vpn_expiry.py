@@ -153,6 +153,8 @@ class ReconcileVpnExpiry:
             latest = await uow.expiry.refresh(configuration_id, now=finished)
             if latest != snapshot:
                 return "stale"
+            if not await self._same_route(uow, latest, remote, finished):
+                return "stale"
             accepted = await uow.expiry.observe(
                 configuration_id, vpn_generation=snapshot.vpn_generation,
                 server_endpoint_id=snapshot.server_endpoint_id, expiry_revision=snapshot.expiry_revision,
@@ -172,6 +174,22 @@ class ReconcileVpnExpiry:
         await notify_expiry(self.sync.job_queue, task_id)
         return "queued" if task_id is not None else "stale"
 
+    async def _same_route(
+        self, uow: UnitOfWork, latest: VpnExpiryState, remote: Destination, now: datetime,
+    ) -> bool:
+        # Keep the endpoint stable only for this short local commit. A read
+        # from a previous route must never count as evidence for recovery.
+        try:
+            current = await destination(uow, latest, self.sync.policy, lock_endpoint=True)
+        except ExpiryFailure as exc:
+            issue = exc.issue
+        else:
+            if current.same_route(remote):
+                return True
+            issue = ExpiryIssue.WRONG_ENDPOINT
+        await uow.expiry.require_read(latest, reason=issue.value, now=now)
+        return False
+
     async def _repair_slot(self, uow: UnitOfWork, now: datetime) -> bool:
         return await uow.expiry_scan.reserve(now=now, repair=True, limit=self.repairs_per_minute)
 
@@ -183,20 +201,17 @@ class ReconcileVpnExpiry:
         plan: RevokePlan | None = None
         async with self.sync.uow_factory() as uow:
             latest = await uow.expiry.refresh(ident, now=now)
-            if latest != snapshot or not await uow.expiry.require_read(snapshot, reason=issue.value, now=now):
+            if latest != snapshot:
+                return "stale"
+            if issue == ExpiryIssue.MISSING and not await self._same_route(uow, latest, remote, now):
+                return "stale"
+            if not await uow.expiry.require_read(snapshot, reason=issue.value, now=now):
                 return "stale"
             if (
                 not repair or issue != ExpiryIssue.MISSING or snapshot.last_error != issue.value
                 or snapshot.updated_at is None or now <= snapshot.updated_at
             ):
                 return issue.value
-            # Recheck routing and ownership before delegating to ordinary cleanup.
-            try:
-                current = await destination(uow, latest, self.sync.policy)
-            except ExpiryFailure:
-                return "stale"
-            if current.client != remote.client or current.node != remote.node:
-                return "stale"
             if not await self._repair_slot(uow, now):
                 return "repair_limit"
             plan = await self.revoke.prepare_missing(uow, remote.client, now=now)

@@ -122,7 +122,9 @@ class VpnRepository:
             .values(status=status, revoked_at=revoked_at)
         )
 
-    async def get_configuration_with_endpoint(self, vpn_configuration_id: int) -> Mapping[str, Any] | None:
+    async def get_configuration_with_endpoint(
+        self, vpn_configuration_id: int, *, lock_endpoint: bool = False,
+    ) -> Mapping[str, Any] | None:
         query: Select[Any] = (
             select(vpn_configurations, server_endpoints, servers.c.host, servers.c.server_name)
             .join(server_endpoints, server_endpoints.c.server_endpoint_id == vpn_configurations.c.server_endpoint_id)
@@ -130,6 +132,8 @@ class VpnRepository:
             .where(vpn_configurations.c.vpn_configuration_id == vpn_configuration_id)
             .limit(1)
         )
+        if lock_endpoint:
+            query = query.with_for_update(read=True, of=server_endpoints)
         result = await self.connection.execute(query)
         return result.mappings().first()
 

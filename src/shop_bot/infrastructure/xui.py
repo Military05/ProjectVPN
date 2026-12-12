@@ -135,21 +135,20 @@ class XuiClient:
             response = await client.post(
                 f"{self.base_url}/panel/api/inbounds/{inbound_id}/delClient/{client_uuid}"
             )
-            ambiguous = response.status_code == 404
-            if not ambiguous:
+            if response.status_code != 404:
                 response.raise_for_status()
                 try:
                     self._validated_body(response)
-                    return True
                 except RuntimeError as exc:
                     text = str(exc).lower()
                     if "no client remained in inbound" in text:
                         return await self._disable_last_client(client, inbound_id, client_uuid)
-                    ambiguous = any(token in text for token in ("not found", "not exist", "does not exist"))
-                    if not ambiguous:
+                    if not any(token in text for token in ("not found", "not exist", "does not exist")):
                         raise
+            # A successful command or a 404 alone cannot establish absence.
             inbound = await self._get_inbound_with_client(client, inbound_id)
-            return not _inbound_contains_uuid(inbound, client_uuid)
+            clients = _verified_clients(inbound, inbound_id)
+            return all(item["id"].lower() != client_uuid.lower() for item in clients)
 
     async def _disable_last_client(
         self, session: httpx.AsyncClient, inbound_id: int, client_uuid: str,
@@ -157,16 +156,9 @@ class XuiClient:
         # 3x-ui v2 refuses to delete the last client. Stop access immediately,
         # but leave physical deletion pending until absence can be verified.
         inbound = await self._get_inbound_with_client(session, inbound_id)
-        if inbound.get("id") != inbound_id:
-            raise RuntimeError("Unexpected XUI inbound during revocation")
-        clients = _configured_clients(inbound)
+        clients = _verified_clients(inbound, inbound_id)
         if not clients:
-            # Empty, well-formed settings are authoritative for a cleanup of
-            # an already missing profile. A malformed response is not evidence.
-            settings = inbound.get("settings")
-            if isinstance(settings, str):
-                settings = json.loads(settings)
-            return isinstance(settings, dict) and settings.get("clients") == []
+            return True
         if len(clients) != 1 or clients[0].get("id") != client_uuid:
             return False
         if clients[0].get("enable") is not False:
@@ -177,12 +169,11 @@ class XuiClient:
             response.raise_for_status()
             self._validated_body(response)
             inbound = await self._get_inbound_with_client(session, inbound_id)
-            if inbound.get("id") != inbound_id:
-                raise RuntimeError("Unexpected XUI inbound during revocation")
-            matched = [item for item in _configured_clients(inbound) if item.get("id") == client_uuid]
+            clients = _verified_clients(inbound, inbound_id)
+            matched = [item for item in clients if item["id"].lower() == client_uuid.lower()]
             if any(item.get("enable") is not False for item in matched):
                 raise RuntimeError("XUI client remained enabled after revocation")
-            return False
+            return not matched
         return False
 
     async def get_inbound(self, *, inbound_id: int) -> dict[str, Any]:
@@ -207,13 +198,9 @@ def _client_payload(inbound_id: int, client: dict[str, Any]) -> dict[str, Any]:
     return {"id": inbound_id, "settings": json.dumps({"clients": [client]})}
 
 
-def _expiry_client(
-    inbound: dict[str, Any], ref: ExpiryClient, inbound_id: int,
-) -> dict[str, Any]:
+def _verified_clients(inbound: dict[str, Any], inbound_id: int) -> list[dict[str, Any]]:
     if type(inbound.get("id")) is not int or inbound["id"] != inbound_id:
         raise ExpiryFailure(ExpiryIssue.WRONG_ENDPOINT)
-    if inbound.get("enable", True) is not True:
-        raise ExpiryFailure(ExpiryIssue.DISABLED)
     settings = inbound.get("settings")
     if isinstance(settings, str):
         try:
@@ -223,8 +210,20 @@ def _expiry_client(
     if not isinstance(settings, dict) or not isinstance(settings.get("clients"), list):
         raise ExpiryFailure(ExpiryIssue.INVALID)
     clients = settings["clients"]
-    if any(not isinstance(item, dict) or not item.get("id") for item in clients):
+    if any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str)
+        or not item["id"].strip() for item in clients
+    ):
         raise ExpiryFailure(ExpiryIssue.INVALID)
+    return clients
+
+
+def _expiry_client(
+    inbound: dict[str, Any], ref: ExpiryClient, inbound_id: int,
+) -> dict[str, Any]:
+    clients = _verified_clients(inbound, inbound_id)
+    if inbound.get("enable", True) is not True:
+        raise ExpiryFailure(ExpiryIssue.DISABLED)
     matches = [item for item in clients if str(item["id"]).lower() == str(ref.client_uuid)]
     if not matches:
         raise ExpiryFailure(ExpiryIssue.MISSING)
@@ -279,10 +278,6 @@ def _configured_clients(inbound: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(clients, list) or any(not isinstance(item, dict) for item in clients):
         raise RuntimeError("XUI inbound clients is invalid")
     return clients
-
-
-def _inbound_contains_uuid(inbound: dict[str, Any], client_uuid: str) -> bool:
-    return any(str(client.get("id") or "") == client_uuid for client in _configured_clients(inbound))
 
 
 def _nonnegative_int(value: Any) -> int:

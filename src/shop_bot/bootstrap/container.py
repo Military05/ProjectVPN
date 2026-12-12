@@ -226,6 +226,7 @@ def _build_application_services(
         ),
         reconcile_subscriptions=reconcile_subscriptions,
         retire_node_journal_records=RetireNodeJournalRecords(
+            expiry_node_ids=expiry_policy.node_ids if expiry_policy.mode == "repair" else frozenset(),
             uow_factory=uow_factory,
             node_gateway=node_gateway,
             clock=utcnow,

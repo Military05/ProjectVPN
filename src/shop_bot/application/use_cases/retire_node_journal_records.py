@@ -26,6 +26,7 @@ class RetireNodeJournalRecords:
     node_gateway: NodeGateway
     clock: Callable[[], datetime]
     batch_size: int = MAX_RETIREMENT_BATCH_SIZE
+    expiry_node_ids: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         if not 1 <= self.batch_size <= MAX_RETIREMENT_BATCH_SIZE:
@@ -86,9 +87,13 @@ class RetireNodeJournalRecords:
 
     async def _load_candidates(self, *, expiry: bool) -> list[JournalRetirementCandidate]:
         candidates: list[JournalRetirementCandidate] = []
+        if expiry and not self.expiry_node_ids:
+            return candidates
         async with self.uow_factory() as uow:
             if expiry:
-                work = await uow.expiry.list_terminal_unretired_tasks(limit=self.batch_size)
+                work = await uow.expiry.list_terminal_unretired_tasks(
+                    node_ids=self.expiry_node_ids, limit=self.batch_size,
+                )
                 records = [(item.id, item.journal_node_id, item.idempotency_key) for item in work]
             else:
                 tasks = await uow.nodes.list_terminal_unretired_tasks(limit=self.batch_size)

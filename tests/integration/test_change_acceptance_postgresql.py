@@ -232,7 +232,7 @@ async def test_two_workers_settle_once(engine: AsyncEngine, later: str) -> None:
     queue.enqueue.assert_awaited_once()
 
 
-async def test_two_reconcilers_on_100k_consistent_subscriptions(engine: AsyncEngine) -> None:
+async def _seed_100k_subscriptions(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         for query in (
             "INSERT INTO users (name_or_nick) SELECT 'u-' || i FROM generate_series(1,100000) i",
@@ -250,6 +250,44 @@ async def test_two_reconcilers_on_100k_consistent_subscriptions(engine: AsyncEng
             await conn.execute(text(query))
         assert await conn.scalar(text("SELECT count(*) FROM vpn_configurations")) == 100_000
 
+
+async def test_expiry_scan_selects_only_due_rows_and_resumes_near_end_of_100k(engine: AsyncEngine) -> None:
+    await _seed_100k_subscriptions(engine)
+    async with engine.begin() as conn:
+        now = await conn.scalar(text("select now()"))
+        await conn.execute(text("""
+            INSERT INTO vpn_expiry_states (
+                vpn_configuration_id, server_endpoint_id, vpn_generation, status, desired_expires_at,
+                observed_expires_at, observed_at, updated_at
+            )
+            SELECT vpn_configuration_id, server_endpoint_id, generation, 'confirmed',
+                   now() + interval '30 days', now() + interval '30 days',
+                   now() - interval '8 hours', now() - interval '8 hours'
+            FROM vpn_configurations WHERE vpn_configuration_id <> 99998
+        """))
+        await conn.execute(text("""
+            UPDATE vpn_expiry_states SET desired_expires_at = now() + interval '10 minutes',
+                   observed_expires_at = now() + interval '10 minutes'
+            WHERE vpn_configuration_id = 99999
+        """))
+        await conn.execute(text("""
+            UPDATE vpn_expiry_states SET desired_expires_at = now() + interval '10 minutes',
+                   status = 'pending', expiry_revision = 1 WHERE vpn_configuration_id = 100000
+        """))
+        await conn.execute(text("ANALYZE vpn_configurations"))
+        await conn.execute(text("ANALYZE vpn_expiry_states"))
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        options = dict(node_ids=frozenset(), near=now + timedelta(days=1),
+                       checked_before=now - timedelta(hours=6), limit=12)
+        query = uow.expiry_scan.candidates
+        assert await query(direct=False, priority=True, after_id=0, **options) == []
+        assert await query(direct=True, priority=True, after_id=0, **options) == [99998, 99999]
+        assert await query(direct=True, priority=False, after_id=99990, **options) == list(range(99991, 100000))
+        assert await query(direct=True, priority=False, after_id=20000, **options) == list(range(20001, 20013))
+
+
+async def test_two_reconcilers_on_100k_consistent_subscriptions(engine: AsyncEngine) -> None:
+    await _seed_100k_subscriptions(engine)
     queue = AsyncMock()
     case = ReconcileSubscriptions(lambda: SqlAlchemyUnitOfWork(engine), queue, lambda: datetime.now(UTC))
     # Start a second actual worker while the first holds the durable maintenance lease.

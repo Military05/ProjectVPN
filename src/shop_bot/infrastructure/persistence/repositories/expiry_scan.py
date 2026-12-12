@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -35,7 +35,13 @@ class ExpiryScanRepository:
         return int(await self.connection.scalar(select(scan.c.after_id)) or 0)
 
     async def advance(self, after_id: int) -> None:
-        await self.connection.execute(update(scan).where(scan.c.scan_id == 1).values(after_id=after_id))
+        # A page may contain only expired or unroutable entries and consume
+        # no read slots. Persist progress even before the first reservation.
+        await self.connection.execute(
+            insert(scan).values(
+                scan_id=1, after_id=after_id, window_start=datetime(1970, 1, 1, tzinfo=UTC),
+            ).on_conflict_do_update(index_elements=[scan.c.scan_id], set_={"after_id": after_id})
+        )
 
     async def reserve(self, *, now: datetime, repair: bool, limit: int) -> bool:
         """A read consumes one slot before I/O, a repair only when its intent commits."""
@@ -67,7 +73,10 @@ class ExpiryScanRepository:
         if direct:
             permitted = permitted | node_id.is_(None)
         missing = states.c.vpn_configuration_id.is_(None)
-        never_read = and_(states.c.observed_at.is_(None), states.c.last_error.is_(None))
+        never_read = and_(
+            states.c.desired_expires_at.is_not(None),
+            states.c.observed_at.is_(None), states.c.last_error.is_(None),
+        )
         changed = and_(states.c.status == "recheck", states.c.last_error.is_(None))
         query = (
             select(ident).select_from(vpn)
@@ -79,9 +88,14 @@ class ExpiryScanRepository:
             )
         )
         if priority:
+            # A profile with no paid access belongs to subscription cleanup.
+            # It may re-enter the regular sweep when a future period starts.
             query = query.where(or_(
-                missing, states.c.status != "confirmed",
-                states.c.desired_expires_at <= near, states.c.observed_expires_at <= near,
+                missing,
+                and_(states.c.desired_expires_at.is_not(None), or_(
+                    states.c.status != "confirmed", states.c.desired_expires_at <= near,
+                    states.c.observed_expires_at <= near,
+                )),
             )).order_by(states.c.updated_at.asc().nulls_first(), ident)
         else:
             query = query.where(ident > after_id).order_by(ident)

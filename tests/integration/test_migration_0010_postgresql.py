@@ -533,3 +533,46 @@ async def test_real_postgresql_0013_preserves_paid_microseconds_on_upgrade_and_r
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "20261212_0013"
             assert await conn.scalar(text("SELECT count(*) FROM vpn_expiry_states WHERE status='confirmed'")) == len(rows)
+
+
+async def test_0014_rollback_discards_only_sweep_progress_and_preserves_delivery() -> None:
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0011", database_url)
+        async with engine.connect() as conn:
+            now = await conn.scalar(text("SELECT CURRENT_TIMESTAMP"))
+            await _seed_before_0012(conn, now)
+        _migrate("20261212_0014", database_url)
+        snapshot = text("SELECT * FROM vpn_expiry_states ORDER BY vpn_configuration_id")
+        delivery = text("SELECT * FROM vpn_expiry_tasks ORDER BY vpn_expiry_task_id")
+        async with engine.connect() as conn:
+            await conn.execute(text("""
+                INSERT INTO vpn_expiry_scan(scan_id, after_id, window_start, reads, repairs)
+                VALUES (1, 17, now(), 12, 2)
+            """))
+            await conn.execute(text("""
+                UPDATE vpn_expiry_states SET status = 'pending', expiry_revision = 1
+                WHERE desired_expires_at IS NOT NULL
+            """))
+            await conn.execute(text("""
+                INSERT INTO vpn_expiry_tasks (
+                    vpn_configuration_id, server_endpoint_id, vpn_generation, expiry_revision,
+                    desired_expires_at, event_key, idempotency_key, next_retry_at
+                ) SELECT vpn_configuration_id, server_endpoint_id, vpn_generation, expiry_revision,
+                         desired_expires_at, 'payment:' || vpn_configuration_id,
+                         'expiry:' || vpn_configuration_id || ':' || vpn_generation || ':' || expiry_revision, now()
+                  FROM vpn_expiry_states WHERE status = 'pending'
+            """))
+            states = (await conn.execute(snapshot)).all()
+            tasks = (await conn.execute(delivery)).all()
+            assert states and tasks
+        _migrate("20261212_0013", database_url, action="downgrade")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT to_regclass('vpn_expiry_scan')")) is None
+            assert (await conn.execute(snapshot)).all() == states
+            assert (await conn.execute(delivery)).all() == tasks
+        _migrate("20261212_0014", database_url)
+        await assert_schema_at_head(engine)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM vpn_expiry_scan")) == 0
+            assert (await conn.execute(snapshot)).all() == states
+            assert (await conn.execute(delivery)).all() == tasks

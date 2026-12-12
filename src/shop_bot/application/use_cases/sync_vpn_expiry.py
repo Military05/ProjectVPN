@@ -61,13 +61,21 @@ class Destination:
     node: Mapping[str, Any] | None = None
     credential: Mapping[str, Any] | None = None
 
+    def same_route(self, other: Destination) -> bool:
+        if self.client != other.client:
+            return False
+        if self.node is None or other.node is None:
+            return self.node is other.node
+        return all(self.node[key] == other.node[key] for key in ("node_id", "node_key", "api_base_url"))
+
 
 async def destination(
     uow: UnitOfWork, snapshot: VpnExpiryTask | VpnExpiryState, policy: ExpiryPolicy,
+    *, lock_endpoint: bool = False,
 ) -> Destination:
     """Bind the call to the original issue record, never to today's default inbound."""
     ident = snapshot.vpn_configuration_id
-    row = await uow.vpn.get_configuration_with_endpoint(ident)
+    row = await uow.vpn.get_configuration_with_endpoint(ident, lock_endpoint=lock_endpoint)
     if (
         row is None or row["server_endpoint_id"] != snapshot.server_endpoint_id
         or row["generation"] != snapshot.vpn_generation
@@ -241,8 +249,22 @@ class SyncVpnExpiry:
                 return
             if state.status == ExpiryStatus.PENDING:
                 current = await uow.expiry.current_task(state)
-                if current and current.id != task.id and current.ready(now):
-                    wake = current.id
+                if current and current.id != task.id:
+                    if (
+                        may_have_written and current.status == ExpiryTaskStatus.IN_PROGRESS
+                        and task.desired_expires_at != current.desired_expires_at
+                    ):
+                        # The newer call might have observed its target *before*
+                        # this physical write. Fence its read in the same commit
+                        # that schedules an independent confirmation.
+                        if await uow.expiry.require_read(
+                            state, reason="late_expiry_write", now=now, supersede_attempt=current.id,
+                        ):
+                            wake = await self.policy.plan(
+                                uow, ident, event_key=f"converge:{task.id}:{task.attempts}", now=now,
+                            )
+                    elif current.ready(now):
+                        wake = current.id
             elif state.status != ExpiryStatus.NO_ACCESS:
                 if may_have_written:
                     await uow.expiry.require_read(state, reason="late_expiry_write", now=now)

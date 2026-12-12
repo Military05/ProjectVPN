@@ -278,16 +278,25 @@ class VpnExpiryRepository:
 
     async def require_read(
         self, snapshot: VpnExpiryState, *, reason: str, now: datetime,
+        supersede_attempt: int | None = None,
     ) -> bool:
         profile = await self._lock_profile(snapshot.vpn_configuration_id)
         if profile.status != "active" or profile.desired_state != "active":
             return False
         current = await self.get_state(snapshot.vpn_configuration_id)
-        if (
-            current != snapshot or current.status == ExpiryStatus.PENDING
-            or (current.updated_at and now < current.updated_at)
-        ):
+        if current != snapshot or (current.updated_at and now < current.updated_at):
             return False
+        if current.status == ExpiryStatus.PENDING:
+            if supersede_attempt is None:
+                return False
+            # A late write can invalidate an observation that is still in flight.
+            # Read without locking the task. Its finalizer needs our profile lock.
+            active = await self.current_task(current)
+            if (
+                active is None or active.id != supersede_attempt
+                or active.status != ExpiryTaskStatus.IN_PROGRESS
+            ):
+                return False
         await self._save(current.require_read(reason), now)
         return True
 
@@ -308,11 +317,13 @@ class VpnExpiryRepository:
         )
         return result.scalar_one_or_none() is not None
 
-    async def list_terminal_unretired_tasks(self, limit: int = 100) -> list[VpnExpiryTask]:
+    async def list_terminal_unretired_tasks(
+        self, *, node_ids: frozenset[int], limit: int = 100,
+    ) -> list[VpnExpiryTask]:
         result = await self.connection.execute(
             select(tasks).where(
                 tasks.c.status.in_(("succeeded", "failed", "cancelled")),
-                tasks.c.journal_node_id.is_not(None), tasks.c.journal_retired_at.is_(None),
+                tasks.c.journal_node_id.in_(node_ids), tasks.c.journal_retired_at.is_(None),
             ).order_by(tasks.c.vpn_expiry_task_id).limit(limit)
         )
         return [vpn_expiry_task_from_row(row) for row in result.mappings()]

@@ -103,7 +103,7 @@ async def test_xui_delete_404_requires_authoritative_absence(monkeypatch: pytest
     ScriptedClient.reset([
         ("POST", Response({"success": True})),
         ("POST", Response({}, status_code=404)),
-        ("GET", Response({"success": True, "obj": {"settings": {"clients": []}}})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": []}}})),
     ])
     assert await XuiClient(settings()).delete_client(inbound_id=7, client_uuid=client_uuid) is True
     assert ScriptedClient.calls[1][1].endswith(f"/panel/api/inbounds/7/delClient/{client_uuid}")
@@ -111,7 +111,7 @@ async def test_xui_delete_404_requires_authoritative_absence(monkeypatch: pytest
     ScriptedClient.reset([
         ("POST", Response({"success": True})),
         ("POST", Response({}, status_code=404)),
-        ("GET", Response({"success": True, "obj": {"settings": {"clients": [{"id": client_uuid}]}}})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": [{"id": client_uuid}]}}})),
     ])
     assert await XuiClient(settings()).delete_client(inbound_id=7, client_uuid=client_uuid) is False
 
@@ -138,3 +138,33 @@ async def test_last_panel_client_is_disabled_but_not_reported_deleted(monkeypatc
     assert not await XuiClient(settings()).delete_client(inbound_id=7, client_uuid=row["id"])
     assert json.loads(ScriptedClient.calls[3][2]["json"]["settings"]) == {"clients": [disabled]}
     assert not ScriptedClient.scripts
+
+
+@pytest.mark.parametrize("reply", [
+    {"id": 7}, {"id": 7, "settings": {"clients": None}},
+    {"id": 7, "settings": {"clients": [{}]}},
+    {"id": 7, "settings": {"clients": [{"id": 7}]}},
+    {"id": 8, "settings": {"clients": []}},
+    {"settings": {"clients": []}},
+])
+async def test_bad_inbound_never_confirms_missing_profile(reply, monkeypatch):
+    monkeypatch.setattr(xui_module.httpx, "AsyncClient", ScriptedClient)
+    ScriptedClient.reset([
+        ("POST", Response({"success": True})),
+        ("POST", Response({}, status_code=404)),
+        ("GET", Response({"success": True, "obj": reply})),
+    ])
+    with pytest.raises(RuntimeError):
+        await XuiClient(settings()).delete_client(inbound_id=7, client_uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+
+
+async def test_successful_delete_also_needs_an_authoritative_read(monkeypatch):
+    monkeypatch.setattr(xui_module.httpx, "AsyncClient", ScriptedClient)
+    client_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    inbound = {"id": 7, "settings": {"clients": [{"id": client_uuid.upper()}]}}
+    ScriptedClient.reset([
+        ("POST", Response({"success": True})),
+        ("POST", Response({"success": True})),
+        ("GET", Response({"success": True, "obj": inbound})),
+    ])
+    assert not await XuiClient(settings()).delete_client(inbound_id=7, client_uuid=client_uuid)

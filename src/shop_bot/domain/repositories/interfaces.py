@@ -57,7 +57,9 @@ class AdminRepository(Protocol):
 
 
 class SubscriptionRepository(Protocol):
-    async def get_current_access_for_user(self, user_id: int, now: datetime) -> Row | None: ...
+    async def get_current_access_for_user(
+        self, user_id: int, now: datetime, *, include_scheduled: bool = False
+    ) -> Row | None: ...
 
     async def get_entity(
         self,
@@ -100,7 +102,9 @@ class SubscriptionRepository(Protocol):
 
     async def has_funded_period_after(self, subscription_id: int, now: datetime) -> bool: ...
 
-    async def list_subscriptions(self, limit: int = 100, offset: int = 0) -> list[Row]: ...
+    async def list_subscriptions(
+        self, limit: int = 100, offset: int = 0, *, now: datetime | None = None
+    ) -> list[Row]: ...
 
 
 class PaymentRepository(Protocol):

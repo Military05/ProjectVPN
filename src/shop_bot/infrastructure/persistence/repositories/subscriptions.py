@@ -2,14 +2,40 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
+from itertools import chain, groupby
 from typing import Any
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Select, and_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.domain.entities.subscription import Subscription, SubscriptionPeriod
+from shop_bot.domain.services.subscription_access import SubscriptionAccess, calculate_access
 from shop_bot.infrastructure.persistence.sqlalchemy.mappers import subscription_from_row, subscription_period_from_row
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import subscription_periods, subscriptions, tariff_specs, tariffs, users
+
+
+ACCESS_BATCH_SIZE = 128
+
+
+def _access_query(source: Select[Any], now: datetime) -> Select[Any]:
+    # Page subscriptions first. One server-side cursor reads the matching
+    # periods from a single snapshot, even at READ COMMITTED isolation.
+    page = source.subquery("subscription_page")
+    sp = subscription_periods.c
+    return (
+        select(page, subscription_periods)
+        .select_from(page.outerjoin(subscription_periods, and_(
+            page.c.status == "active",
+            sp.subscription_id == page.c.subscription_id,
+            sp.is_paid.is_(True),
+            sp.expires_at > now,
+        )))
+        .order_by(
+            page.c.created_at.desc(), page.c.subscription_id.desc(),
+            sp.starts_at, sp.expires_at, sp.subscription_period_id,
+        )
+        .execution_options(yield_per=ACCESS_BATCH_SIZE)
+    )
 
 
 class SubscriptionRepository:
@@ -64,15 +90,18 @@ class SubscriptionRepository:
             .values(status=status, ended_at=ended_at)
         )
 
-    async def lock_last_period(self, subscription_id: int) -> Mapping[str, Any] | None:
-        query: Select[Any] = (
+    @staticmethod
+    def _last_paid_period(subscription_id: int) -> Select[Any]:
+        sp = subscription_periods.c
+        return (
             select(subscription_periods)
-            .where(subscription_periods.c.subscription_id == subscription_id)
-            .order_by(subscription_periods.c.expires_at.desc())
-            .with_for_update()
+            .where(sp.subscription_id == subscription_id, sp.is_paid.is_(True))
+            .order_by(sp.expires_at.desc(), sp.subscription_period_id.desc())
             .limit(1)
         )
-        result = await self.connection.execute(query)
+
+    async def lock_last_period(self, subscription_id: int) -> Mapping[str, Any] | None:
+        result = await self.connection.execute(self._last_paid_period(subscription_id).with_for_update())
         return result.mappings().first()
 
     async def create_period(
@@ -114,41 +143,67 @@ class SubscriptionRepository:
         result = await self.connection.execute(query)
         return result.mappings().first()
 
-    async def get_current_access_for_user(self, user_id: int, now: datetime) -> Mapping[str, Any] | None:
-        query: Select[Any] = (
-            select(
-                subscriptions.c.subscription_id,
-                subscriptions.c.user_id,
-                subscriptions.c.tariff_id,
-                subscriptions.c.status,
-                subscriptions.c.created_at,
-                subscriptions.c.ended_at,
-                subscription_periods.c.subscription_period_id,
-                subscription_periods.c.starts_at,
-                subscription_periods.c.expires_at,
-                tariffs.c.tariff_name,
-                tariff_specs.c.price_minor,
-                tariff_specs.c.currency,
-                tariff_specs.c.period_days,
-                tariff_specs.c.description,
+    async def _with_access(self, source: Select[Any], now: datetime) -> list[dict[str, Any]]:
+        rows: dict[int, dict[str, Any]] = {}
+        windows: dict[int, SubscriptionAccess] = {}
+        keys = source.selected_columns.keys()
+        async with self.connection.stream(_access_query(source, now)) as result:
+            async for batch in result.mappings().partitions(ACCESS_BATCH_SIZE):
+                for sid, group in groupby(batch, key=lambda row: row["subscription_id"]):
+                    first = next(group)
+                    if sid not in rows:
+                        rows[sid] = {key: first[key] for key in keys}
+                    if first["subscription_period_id"] is None:
+                        windows[sid] = SubscriptionAccess()
+                        continue
+                    periods = (
+                        subscription_period_from_row({c.name: row[c] for c in subscription_periods.c})
+                        for row in chain((first,), group)
+                    )
+                    windows[sid] = calculate_access(
+                        status=rows[sid]["status"], now=now, periods=periods,
+                        previous=windows.get(sid, SubscriptionAccess()),
+                    )
+
+        for sid, row in rows.items():
+            access = windows[sid]
+            period = access.current
+            row.update(
+                subscription_period_id=period.id if period else None,
+                starts_at=period.starts_at if period else None,
+                expires_at=period.expires_at if period else None,
+                access_until=access.access_until,
+                next_starts_at=access.next_starts_at,
             )
-            .join(subscription_periods, subscription_periods.c.subscription_id == subscriptions.c.subscription_id)
+            state = row["status"]
+            if state == "active" and not access.has_access:
+                state = "scheduled" if access.next_starts_at is not None else "expired"
+            row["access_status"] = state
+        return list(rows.values())
+
+    async def get_current_access_for_user(
+        self, user_id: int, now: datetime, *, include_scheduled: bool = False
+    ) -> Mapping[str, Any] | None:
+        source = (
+            select(
+                subscriptions, tariffs.c.tariff_name, tariff_specs.c.price_minor,
+                tariff_specs.c.currency, tariff_specs.c.period_days, tariff_specs.c.description,
+            )
             .join(tariffs, tariffs.c.tariff_id == subscriptions.c.tariff_id)
             .join(tariff_specs, tariff_specs.c.tariff_id == tariffs.c.tariff_id)
-            .where(
-                subscriptions.c.user_id == user_id,
-                subscriptions.c.status == "active",
-                subscription_periods.c.is_paid.is_(True),
-                subscription_periods.c.starts_at <= now,
-                subscription_periods.c.expires_at > now,
-            )
-            .order_by(subscription_periods.c.expires_at.desc())
-            .limit(1)
+            .where(subscriptions.c.user_id == user_id, subscriptions.c.status == "active")
         )
-        result = await self.connection.execute(query)
-        return result.mappings().first()
+        rows = await self._with_access(source, now)
+        if not rows:
+            return None
+        row = rows[0]
+        if row["access_until"] is not None or (include_scheduled and row["next_starts_at"] is not None):
+            return row
+        return None
 
-    async def list_subscriptions(self, limit: int = 100, offset: int = 0) -> list[Mapping[str, Any]]:
+    async def list_subscriptions(
+        self, limit: int = 100, offset: int = 0, *, now: datetime | None = None
+    ) -> list[Mapping[str, Any]]:
         query: Select[Any] = (
             select(
                 subscriptions.c.subscription_id,
@@ -164,6 +219,8 @@ class SubscriptionRepository:
             .limit(limit)
             .offset(offset)
         )
+        if now is not None:
+            return await self._with_access(query, now)
         result = await self.connection.execute(query)
         return list(result.mappings().all())
 
@@ -194,12 +251,7 @@ class SubscriptionRepository:
         *,
         for_update: bool = False,
     ) -> SubscriptionPeriod | None:
-        query: Select[Any] = (
-            select(subscription_periods)
-            .where(subscription_periods.c.subscription_id == subscription_id)
-            .order_by(subscription_periods.c.expires_at.desc())
-            .limit(1)
-        )
+        query = self._last_paid_period(subscription_id)
         if for_update:
             query = query.with_for_update()
         result = await self.connection.execute(query)

@@ -649,30 +649,51 @@ def setup_router(
     ).build_router()
 
 
+def _paid_term(dashboard: BotDashboardResponse) -> str:
+    subscription = dashboard.subscription
+    if subscription is None:
+        return ""
+    until = subscription.access_until or subscription.expires_at
+    text = f"Оплачено до <b>{escape(_format_datetime(until))}</b>"
+    if dashboard.next_starts_at:
+        text += f"\nСледующий период с <b>{escape(_format_datetime(dashboard.next_starts_at))}</b>"
+    return text
+
+
 def _home_screen(
     dashboard: BotDashboardResponse,
 ) -> tuple[str, InlineKeyboardMarkup]:
     if dashboard.subscription is None:
+        if dashboard.next_starts_at:
+            return _scheduled_access(dashboard.next_starts_at), home_inactive_keyboard()
         return (
             "<b>Soter VPN</b>\n\n"
             "Активной подписки сейчас нет.\n\n"
             "Выберите тариф — после оплаты бот подготовит ключ подключения.",
             home_inactive_keyboard(),
         )
-    expires_at = _format_datetime(dashboard.subscription.expires_at)
+    term = _paid_term(dashboard)
     vpn = dashboard.vpn_configuration
     if vpn is not None and vpn.uri:
         return (
             "<b>VPN активен</b>\n\n"
-            f"Действует до: <b>{escape(expires_at)}</b>\n"
+            f"{term}\n"
             "Ключ подключения готов.",
             home_active_ready_keyboard(),
         )
     return (
         "<b>Подписка активна</b>\n\n"
-        f"Действует до: <b>{escape(expires_at)}</b>\n"
+        f"{term}\n"
         "Ключ подключения пока не готов.",
         home_active_pending_keyboard(),
+    )
+
+
+def _scheduled_access(starts_at: datetime) -> str:
+    return (
+        "<b>Доступ запланирован</b>\n\n"
+        f"Начало оплаченного периода — <b>{escape(_format_datetime(starts_at))}</b>.\n"
+        "До этого времени подключение недоступно."
     )
 
 
@@ -680,18 +701,20 @@ def _my_vpn_screen(
     dashboard: BotDashboardResponse,
 ) -> tuple[str, InlineKeyboardMarkup]:
     if dashboard.subscription is None:
+        if dashboard.next_starts_at:
+            return _scheduled_access(dashboard.next_starts_at), my_vpn_inactive_keyboard()
         return (
             "<b>Мой VPN</b>\n\n"
             "Активной подписки сейчас нет.\n\n"
             "Выберите тариф, чтобы получить ключ подключения.",
             my_vpn_inactive_keyboard(),
         )
-    expires_at = _format_datetime(dashboard.subscription.expires_at)
+    term = _paid_term(dashboard)
     vpn = dashboard.vpn_configuration
     if vpn is not None and vpn.uri:
         return (
             "<b>VPN активен</b>\n\n"
-            f"Действует до: <b>{escape(expires_at)}</b>\n\n"
+            f"{term}\n\n"
             "<b>Ключ подключения</b>\n"
             f"<code>{escape(vpn.uri)}</code>\n\n"
             "Выберите устройство, чтобы открыть инструкцию по подключению.",
@@ -699,7 +722,7 @@ def _my_vpn_screen(
         )
     return (
         "<b>Подписка активна</b>\n\n"
-        f"Действует до: <b>{escape(expires_at)}</b>\n\n"
+        f"{term}\n\n"
         "Ключ подключения пока не готов. Обновите статус позже.",
         my_vpn_pending_keyboard(),
     )

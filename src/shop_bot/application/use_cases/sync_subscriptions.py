@@ -100,11 +100,9 @@ class ReconcileSubscriptions:
             )
             if subscription is None or str(subscription.status) != "active":
                 return False
-            current_period = await uow.subscriptions.get_current_period_entity(
-                subscription_id,
-                now,
-            )
-            if current_period is not None:
+            # A refund can leave a gap before a later paid period. Recheck
+            # after locking, since the anomaly candidate may already be stale.
+            if await uow.subscriptions.has_funded_period_after(subscription_id, now):
                 return False
             subscription.expire(now)
             await uow.subscriptions.save_entity(subscription)

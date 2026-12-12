@@ -52,7 +52,7 @@ class AdminOperations:
 
     async def list_subscriptions(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
-            rows = await uow.subscriptions.list_subscriptions(limit=limit, offset=offset)
+            rows = await uow.subscriptions.list_subscriptions(limit=limit, offset=offset, now=self.clock())
             return [dict(row) for row in rows]
 
     async def list_vpn_configurations(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:

@@ -97,7 +97,9 @@ class Subscription:
             raise DomainValidationError("Extension duration must be positive")
         if self.status is not SubscriptionStatus.ACTIVE:
             self.activate()
-        starts_at = max(now, last_period.expires_at) if last_period is not None else now
+        starts_at = now
+        if last_period is not None and last_period.is_paid:
+            starts_at = max(now, last_period.expires_at)
         return SubscriptionPeriod(
             id=None,
             subscription_id=self.id,

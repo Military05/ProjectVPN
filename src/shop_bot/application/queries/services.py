@@ -26,11 +26,20 @@ class BotQueryService:
             if user is None:
                 return {"user": None, "subscription": None, "vpn_configuration": None}
             user_id = int(user["user_id"])
-            subscription = await uow.subscriptions.get_current_access_for_user(user_id, now)
-            vpn = await uow.vpn.get_active_configuration_for_user(user_id, now)
+            coverage = await uow.subscriptions.get_current_access_for_user(
+                user_id, now, include_scheduled=True
+            )
+            # Keep subscription and the key absent in a gap for older clients.
+            subscription = coverage if coverage and coverage.get("expires_at") else None
+            vpn = None
+            if subscription:
+                candidate = await uow.vpn.get_active_configuration_for_user(user_id, now)
+                if candidate and candidate["subscription_id"] == subscription["subscription_id"]:
+                    vpn = candidate
         return {
             "user": {"user_id": user_id, "name_or_nick": str(user["name_or_nick"])},
             "subscription": self._subscription_payload(subscription),
+            "next_starts_at": coverage.get("next_starts_at") if coverage else None,
             "vpn_configuration": self._vpn_payload(vpn),
         }
 
@@ -45,6 +54,7 @@ class BotQueryService:
             "status": str(subscription["status"]),
             "starts_at": subscription["starts_at"],
             "expires_at": subscription["expires_at"],
+            "access_until": subscription.get("access_until") or subscription["expires_at"],
         }
 
     def _vpn_payload(self, vpn: Mapping[str, Any] | None) -> dict[str, Any] | None:

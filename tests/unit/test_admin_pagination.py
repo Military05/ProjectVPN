@@ -209,7 +209,10 @@ async def test_application_list_services_forward_page_window(
     result = await getattr(service, service_method)(limit=51, offset=100)
 
     assert result == [{"id": 1}]
-    list_method.assert_awaited_once_with(limit=51, offset=100)
+    if repository_method == "list_subscriptions":
+        list_method.assert_awaited_once_with(limit=51, offset=100, now=NOW)
+    else:
+        list_method.assert_awaited_once_with(limit=51, offset=100)
 
 
 class _EmptyMappingsResult:

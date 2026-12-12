@@ -84,7 +84,7 @@ class Subscriptions:
                 NOW - timedelta(days=31),
             )
         }
-        self.current_period_ids: set[int] = set()
+        self.funded_period_ids: set[int] = set()
         self.saved: list[int] = []
 
     async def get_entity(
@@ -96,13 +96,9 @@ class Subscriptions:
         assert for_update is True
         return self.entities.get(subscription_id)
 
-    async def get_current_period_entity(
-        self,
-        subscription_id: int,
-        now: datetime,
-    ) -> object | None:
+    async def has_funded_period_after(self, subscription_id: int, now: datetime) -> bool:
         assert now == NOW
-        return object() if subscription_id in self.current_period_ids else None
+        return subscription_id in self.funded_period_ids
 
     async def save_entity(self, subscription: Subscription) -> None:
         assert subscription.id is not None
@@ -236,6 +232,17 @@ async def test_all_anomaly_classes_dispatch_only_their_surgical_action() -> None
         (JobName.PROVISION_SUBSCRIPTION, (3,)),
         (JobName.REVOKE_VPN_CONFIGURATION, (12, "force")),
     ]
+
+
+@pytest.mark.asyncio
+async def test_expiry_candidate_rechecks_remaining_paid_time_under_lock() -> None:
+    case, subscriptions, audit = use_case(
+        Maintenance([anomaly(1, ReconciliationAnomalyKind.EXPIRE_SUBSCRIPTION, 1)]), Queue()
+    )
+    subscriptions.funded_period_ids.add(1)
+    result = await case.execute()
+    assert result["expired_subscriptions"] == 0
+    assert not subscriptions.saved and not audit.events
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,10 @@ class Subscriptions:
         del subscription_id, now
         return self.state.period
 
+    async def has_funded_period_after(self, subscription_id: int, now: datetime) -> bool:
+        period = self.state.period
+        return bool(period and period.subscription_id == subscription_id and period.is_paid and period.expires_at > now)
+
     async def save_entity(self, subscription: Subscription) -> None:
         self.state.subscription = subscription
         self.state.saved_subscriptions += 1

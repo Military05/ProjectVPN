@@ -53,6 +53,7 @@ class DashboardSubscriptionResponse(BaseModel):
     status: str
     starts_at: datetime
     expires_at: datetime
+    access_until: datetime | None = None
 
 
 class DashboardVpnConfigurationResponse(BaseModel):
@@ -70,3 +71,4 @@ class BotDashboardResponse(BaseModel):
     user: BotUserResponse | None = None
     subscription: DashboardSubscriptionResponse | None = None
     vpn_configuration: DashboardVpnConfigurationResponse | None = None
+    next_starts_at: datetime | None = None

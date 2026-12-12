@@ -116,16 +116,16 @@ class MaintenanceRepository:
         after_entity_id: int,
         limit: int,
     ) -> list[ReconciliationAnomaly]:
-        current_period = exists(
+        remaining_period = (
             select(1)
             .select_from(subscription_periods)
             .where(
                 subscription_periods.c.subscription_id == subscriptions.c.subscription_id,
                 subscription_periods.c.is_paid.is_(True),
-                subscription_periods.c.starts_at <= now,
                 subscription_periods.c.expires_at > now,
             )
         )
+        current_period = exists(remaining_period.where(subscription_periods.c.starts_at <= now))
 
         expire_subscriptions = self._anomaly_select(
             1,
@@ -133,7 +133,7 @@ class MaintenanceRepository:
             subscriptions.c.subscription_id,
         ).where(
             subscriptions.c.status == "active",
-            ~current_period,
+            ~exists(remaining_period),
         )
 
         revoke_vpn = (

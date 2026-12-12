@@ -477,7 +477,7 @@
     const tasks = data("tasks");
     const paidPayments = payments.filter(isPaidOrder);
     const revenue = paidPayments.reduce((sum, order) => sum + Number(order.amount_minor || 0), 0);
-    const activeSubscriptions = subscriptions.filter((item) => item.status === "active");
+    const activeSubscriptions = subscriptions.filter((item) => subscriptionStatus(item) === "active");
     const activeVpn = vpn.filter((item) => item.status === "active");
     const onlineNodes = nodes.filter((node) => getNodeStatus(node) === "online");
     const pendingTasks = tasks.filter((task) => ["pending", "retrying"].includes(String(task.status)));
@@ -612,7 +612,7 @@
         description: "Сводка собрана только из текущих загруженных страниц подписок, заказов и VPN-конфигураций.",
         actions: `<a class="btn btn-secondary" href="#/subscriptions">Открыть подписки</a>`,
       })}
-      ${filterBar("clients", { placeholder: "Поиск по user ID, тарифу или статусу", statusOptions: statusOptions(["all", "active", "ended", "cancelled", "paused"]) })}
+      ${filterBar("clients", { placeholder: "Поиск по user ID, тарифу или статусу", statusOptions: statusOptions(["all", "active", "scheduled", "expired", "ended", "cancelled", "paused"]) })}
       ${renderTable({
         route: "clients",
         rows: filtered,
@@ -621,6 +621,7 @@
           { label: "Клиент", render: (row) => titleCell(`Пользователь #${row.user_id}`, `${row.orders} заказов · ${row.configs} VPN-конфигов`) },
           { label: "Статус", render: (row) => badge(row.status) },
           { label: "Тариф", render: (row) => titleCell(row.last_tariff || "Тариф не найден", `${row.subscriptions} подписок`) },
+          { label: "Срок доступа", render: subscriptionTerm },
           { label: "Последняя активность", render: (row) => formatDateTime(row.last_activity) },
           { label: "Действия", render: (row) => row.active_subscription_id ? `<button class="btn btn-secondary btn-sm" type="button" data-action="clientProvision" data-secondary-id="${row.active_subscription_id}">Выдать доступ</button>` : `<span class="muted">Нет активной подписки</span>` },
         ],
@@ -650,11 +651,15 @@
     data("subscriptions").forEach((subscription) => {
       const row = ensure(subscription.user_id);
       row.subscriptions += 1;
-      row.status = subscription.status || row.status;
-      row.last_tariff = subscription.tariff_name || row.last_tariff;
       row.last_activity = latestDate(row.last_activity, subscription.created_at, subscription.ended_at);
-      if (subscription.status === "active") {
-        row.active_subscription_id = subscription.subscription_id;
+      // The newest row comes first. Older ended rows must not mask a paid schedule.
+      if (row.subscriptions === 1 || subscription.status === "active") {
+        row.status = subscriptionStatus(subscription);
+        row.last_tariff = subscription.tariff_name || row.last_tariff;
+        row.active_subscription_id = row.status === "active" ? subscription.subscription_id : null;
+        row.access_until = subscription.access_until;
+        row.expires_at = subscription.expires_at;
+        row.next_starts_at = subscription.next_starts_at;
       }
     });
 
@@ -825,8 +830,32 @@
     `;
   }
 
+  function subscriptionStatus(row) {
+    return row.access_status || row.status;
+  }
+
+  function subscriptionTerm(row) {
+    const next = row.next_starts_at;
+    const until = row.access_until || row.expires_at;
+    if (subscriptionStatus(row) === "scheduled" && next) {
+      return titleCell("Начало " + formatTermDate(next));
+    }
+    if (!until) return "—";
+    return titleCell("До " + formatTermDate(until), next ? "Затем с " + formatTermDate(next) : "");
+  }
+
+  function formatTermDate(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return date.toLocaleString("ru-RU", {
+      timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric",
+      hour: "2-digit", minute: "2-digit",
+    }) + " UTC";
+  }
+
   function renderSubscriptions() {
-    const rows = applySearchAndStatus("subscriptions", data("subscriptions"), (row) => [
+    const subscriptions = data("subscriptions").map((row) => ({ ...row, status: subscriptionStatus(row) }));
+    const rows = applySearchAndStatus("subscriptions", subscriptions, (row) => [
       row.subscription_id,
       row.user_id,
       row.tariff_name,
@@ -838,7 +867,7 @@
         description: "Сначала видно пользователя, тариф и статус. Выдача VPN-доступа — явное действие с подтверждением.",
         actions: `<button class="btn btn-secondary" type="button" data-action="reconcile">Сверить истёкшие</button>`,
       })}
-      ${filterBar("subscriptions", { placeholder: "Поиск по user ID, тарифу, подписке", statusOptions: statusOptions(["all", "active", "ended", "cancelled", "paused"]) })}
+      ${filterBar("subscriptions", { placeholder: "Поиск по user ID, тарифу, подписке", statusOptions: statusOptions(["all", "active", "scheduled", "expired", "ended", "cancelled", "paused"]) })}
       ${renderTable({
         route: "subscriptions",
         rows,
@@ -848,6 +877,7 @@
           { label: "Тариф", render: (row) => titleCell(row.tariff_name || `tariff #${row.tariff_id}`, `tariff ID ${row.tariff_id}`) },
           { label: "Статус", render: (row) => badge(row.status) },
           { label: "Создана", render: (row) => formatDateTime(row.created_at) },
+          { label: "Срок доступа", render: subscriptionTerm },
           { label: "Завершена", render: (row) => formatDateTime(row.ended_at) },
           { label: "Действия", render: (row) => row.status === "active" ? `<button class="btn btn-secondary btn-sm" type="button" data-action="provision" data-id="${row.subscription_id}">Выдать доступ</button>` : `<span class="muted">Недоступно</span>` },
         ],
@@ -1497,6 +1527,8 @@
     const labels = {
       all: "Все статусы",
       active: "Активные",
+      scheduled: "Запланированные",
+      expired: "Истёкшие",
       enabled: "Включены",
       disabled: "Выключены",
       ended: "Завершены",
@@ -1799,6 +1831,7 @@
   function humanStatus(value) {
     const map = {
       active: "Активно",
+      scheduled: "Запланировано",
       enabled: "Включено",
       disabled: "Выключено",
       ended: "Завершено",
@@ -1833,7 +1866,7 @@
   function statusTone(value) {
     const normalized = String(value || "").toLowerCase();
     if (["active", "enabled", "paid", "succeeded", "completed", "online", "ready", "ok"].includes(normalized)) return "success";
-    if (["pending", "created", "retrying", "provisioning", "running", "attention"].includes(normalized)) return "warning";
+    if (["pending", "scheduled", "created", "retrying", "provisioning", "running", "attention"].includes(normalized)) return "warning";
     if (["failed", "revoked", "expired", "disabled", "offline", "cancelled", "error"].includes(normalized)) return "danger";
     if (["dummy", "yookassa", "cryptobot", "heleket", "ton", "env"].includes(normalized)) return "info";
     return "neutral";

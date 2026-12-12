@@ -190,6 +190,10 @@ async def publish_outbox_job(ctx: dict) -> dict:
     return dict(await publish_outbox_events(ctx["container"]))
 
 
+async def review_finance_job(ctx: dict) -> dict:
+    return await ctx["container"].applications.finance_review.run_due()
+
+
 async def scan_refunds_job(ctx: dict) -> dict:
     return await ctx["container"].applications.scan_refunds.execute()
 
@@ -254,6 +258,7 @@ class WorkerSettings:
         func(publish_outbox_job, name=LEGACY_PUBLISH_OUTBOX_JOB_NAME),
         recover_payment_events_job,
         scan_refunds_job,
+        review_finance_job,
         func(reconcile_payments_job, name=JobName.RECONCILE_PAYMENTS.value),
         retire_node_journal_records_job,
     ]
@@ -264,6 +269,7 @@ class WorkerSettings:
     max_jobs = 10
     cron_jobs = [
         cron(recover_payment_events_job, minute=set(range(60))),
+        cron(review_finance_job, minute=set(range(60)), second=40),
         cron(scan_refunds_job, minute=set(range(60)), second=25),
         cron(reconcile_payments_job, minute=set(range(60)), second=5, run_at_startup=True),
         cron(retire_node_journal_records_job, minute=set(range(60))),

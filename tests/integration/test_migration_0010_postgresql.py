@@ -658,3 +658,52 @@ async def test_0016_schedules_only_latest_open_attempt_and_guards_history() -> N
         async with engine.connect() as conn:
             await conn.exec_driver_sql("UPDATE payment_checks SET attempts=1,last_checked_at=now()")
         _migrate("20261212_0015", database_url, action="downgrade", guard="Cannot downgrade 0016")
+
+
+async def test_0017_to_0019_roundtrips_and_guards_for_staff_and_ledger_history() -> None:
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0016", database_url)
+        for version in (17, 18, 19):
+            _migrate(f"20261212_00{version}", database_url)
+            _migrate(f"20261212_00{version-1}", database_url, action="downgrade")
+            _migrate(f"20261212_00{version}", database_url)
+        await assert_schema_at_head(engine)
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql("""
+                INSERT INTO payment_reports(period_start,period_end,generated_at,totals,findings)
+                VALUES (now()-interval '1 day',now(),now(),'[]',0)
+            """)
+        _migrate("20261212_0018", database_url, action="downgrade", guard="Cannot downgrade 0019")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM payment_reports")) == 1
+            await conn.exec_driver_sql("DELETE FROM payment_reports")
+        _migrate("20261212_0018", database_url, action="downgrade")
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql("""
+                INSERT INTO payment_refund_scans(provider,next_scan_at,window_start,window_end,page_cursor)
+                VALUES ('yookassa',now(),now()-interval '1 day',now(),'page2')
+            """)
+        _migrate("20261212_0017", database_url, action="downgrade", guard="Cannot downgrade 0018")
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT page_cursor FROM payment_refund_scans")) == "page2"
+            await conn.exec_driver_sql("DELETE FROM payment_refund_scans")
+        _migrate("20261212_0017", database_url, action="downgrade")
+        async with engine.connect() as conn:
+            for stmt in (
+                "INSERT INTO users (name_or_nick) VALUES ('customer')",
+                "INSERT INTO tariffs (tariff_name) VALUES ('month')",
+                """INSERT INTO payment_orders (user_id,tariff_id,provider,status,amount_minor,
+                       currency,requested_period_days,idempotency_key)
+                   VALUES (1,1,'yookassa','pending',1000,'RUB',30,'waiting')""",
+                """INSERT INTO payment_attempts (payment_order_id,provider,status,provider_payment_id)
+                   VALUES (1,'yookassa','pending','p1')""",
+                """INSERT INTO payment_checks(payment_order_id,payment_attempt_id,started_at,next_check_at)
+                   VALUES (1,1,now(),now())""",
+                """INSERT INTO payment_check_requests(payment_order_id,request_id,requested_at)
+                   VALUES (1,gen_random_uuid(),now())""",
+            ):
+                await conn.exec_driver_sql(stmt)
+        _migrate("20261212_0016", database_url, action="downgrade", guard="Cannot downgrade 0017")
+        _migrate("head", database_url)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM payment_check_requests")) == 1

@@ -100,3 +100,16 @@ async def test_unsupported_gateway_and_invalid_or_looping_pages(monkeypatch):
     page["items"][1]["amount"]["value"] = "0.001"
     with pytest.raises(PaymentLookupError, match="invalid_response"):
         await gateway.list_refunds()
+
+
+@pytest.mark.parametrize("paid", [None, False, "true", 1])
+async def test_successful_payment_must_explicitly_confirm_paid(monkeypatch, paid):
+    data = json.loads((FIXTURES / "authoritative_succeeded.json").read_text())
+    if paid is None:
+        del data["paid"]
+    else:
+        data["paid"] = paid
+    gateway = adapter(monkeypatch, lambda _: httpx.Response(200, json=data))
+    with pytest.raises(PaymentLookupError) as error:
+        await gateway.read_payment(data["id"])
+    assert error.value.issue == LookupIssue.INVALID

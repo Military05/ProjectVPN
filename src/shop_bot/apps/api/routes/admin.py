@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -11,7 +11,7 @@ from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_admin_token
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
-    RecordRefundRequest, RefundLookupRequest,
+    PaymentCaseAction, RecordRefundRequest, RefundLookupRequest,
 )
 from shop_bot.schemas.bot import TariffResponse
 
@@ -95,6 +95,37 @@ async def list_payment_orders(
     rows = await container.applications.admin.list_payment_orders(limit=limit + 1, offset=offset)
     set_pagination_headers(response, limit=limit, offset=offset, has_more=len(rows) > limit)
     return rows[:limit]
+
+
+@router.get("/payment-cases")
+async def payment_cases(
+    response: Response,
+    q: str = Query("", max_length=150),
+    state: Literal["active", "open", "assigned", "closed", "all"] = "active",
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    container: ServiceContainer = Depends(get_container),
+) -> list[dict[str, Any]]:
+    rows = await container.applications.finance_review.search(query=q, state=state, limit=limit + 1, offset=offset)
+    set_pagination_headers(response, limit=limit, offset=offset, has_more=len(rows) > limit)
+    return rows[:limit]
+
+
+@router.get("/payment-cases/{case_id}")
+async def payment_case_detail(case_id: int, container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    return await container.applications.finance_review.detail(case_id)
+
+
+@router.post("/payment-cases/{case_id}/actions")
+async def payment_case_action(
+    case_id: int, payload: PaymentCaseAction, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.finance_review.act(case_id, **payload.model_dump())
+
+
+@router.get("/payment-reports")
+async def payment_reports(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    return await container.applications.finance_review.summary()
 
 
 @router.post("/payment-orders/{payment_order_id}/refund-requests")

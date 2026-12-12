@@ -14,7 +14,7 @@ import httpx
 from shop_bot.core.config import Settings
 from shop_bot.core.exceptions import WebhookAuthenticationError, WebhookPayloadError
 from shop_bot.domain.payments.models import (
-    LookupIssue, PaymentIntent, PaymentLookupError, PaymentStatus, RefundObservation, RefundPage, VerifiedPaymentEvent,
+    LookupIssue, PaymentIntent, PaymentLookupError, PaymentStatus, RefundObservation, RefundPage, StatementTotal, VerifiedPaymentEvent,
 )
 from shop_bot.infrastructure.payments.base import PaymentAdapter
 
@@ -132,6 +132,54 @@ class YooKassaAdapter(PaymentAdapter):
         except WebhookPayloadError as exc:
             raise PaymentLookupError(LookupIssue.INVALID) from exc
 
+    async def statement_totals(self, start: datetime, stop: datetime) -> tuple[StatementTotal, ...]:
+        """Read an independent daily statement. Do not book or activate anything from this report."""
+        if start.utcoffset() is None or stop.utcoffset() is None or start >= stop:
+            raise ValueError("Invalid statement window")
+        totals: dict[tuple[str, str], list[int]] = {}
+        for resource, field, kind in (
+            ("payments", "captured_at", "payment_paid"), ("refunds", "created_at", "refund_succeeded"),
+        ):
+            params = {
+                "limit": "100", "status": "succeeded",
+                f"{field}.gte": start.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                f"{field}.lt": stop.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            }
+            seen: dict[str, tuple[int, str]] = {}
+            cursors: set[str] = set()
+            while True:
+                data = await self._fetch(resource, params)
+                objects, cursor = data.get("items"), data.get("next_cursor")
+                if not isinstance(objects, list) or len(objects) > 100:
+                    raise PaymentLookupError(LookupIssue.INVALID)
+                for obj in objects:
+                    if not isinstance(obj, dict) or obj.get("status") != "succeeded" or not obj.get(field):
+                        raise PaymentLookupError(LookupIssue.INVALID)
+                    try:
+                        event = self._normalize_payment(obj) if resource == "payments" else self._normalize_refund(obj)
+                    except WebhookPayloadError as exc:
+                        raise PaymentLookupError(LookupIssue.INVALID) from exc
+                    if not event.currency or not event.amount_minor or not start <= event.occurred_at < stop:
+                        raise PaymentLookupError(LookupIssue.INVALID)
+                    identity = (event.amount_minor, event.currency)
+                    if obj["id"] in seen:
+                        if seen[obj["id"]] != identity:
+                            raise PaymentLookupError(LookupIssue.INVALID)
+                        continue
+                    seen[obj["id"]] = identity
+                    item = totals.setdefault((kind, event.currency), [0, 0])
+                    item[0] += 1
+                    item[1] += event.amount_minor
+                if cursor is None:
+                    break
+                if (not isinstance(cursor, str) or not cursor.strip() or len(cursor) > 1024
+                        or cursor in cursors or len(cursors) >= 999):
+                    raise PaymentLookupError(LookupIssue.CURSOR)
+                cursors.add(cursor)
+                params["cursor"] = cursor
+        return tuple(StatementTotal(self.provider, currency, kind, n, amount)
+                     for (kind, currency), (n, amount) in sorted(totals.items()))
+
     async def list_refunds(
         self, *, provider_payment_id: str | None = None, cursor: str | None = None,
         created_from: datetime | None = None, created_to: datetime | None = None, limit: int = 50,
@@ -209,7 +257,7 @@ class YooKassaAdapter(PaymentAdapter):
         payment_id = self._object_id(obj.get("id"))
         raw_status = str(obj.get("status") or "").lower()
         status = self._normalize_status(raw_status)
-        if status == "paid" and obj.get("paid", True) is not True:
+        if status == "paid" and obj.get("paid") is not True:
             raise PaymentLookupError(LookupIssue.INVALID)
         amount, metadata = obj.get("amount", {}), obj.get("metadata", {})
         if not isinstance(amount, dict) or not isinstance(metadata, dict):

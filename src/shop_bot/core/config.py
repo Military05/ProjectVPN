@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     payment_reconciliation_enabled: bool = False
     payment_invoice_replay_enabled: bool = False
     payment_refund_scan_enabled: bool = False
+    payment_reports_enabled: bool = False
+    payment_statement_enabled: bool = False
     payment_check_max_attempts: int = Field(default=24, ge=1, le=500)
     panel_task_max_attempts: int = 5
     panel_task_retry_base_seconds: int = 15

@@ -110,6 +110,14 @@ class SubscriptionRepository(Protocol):
 
 
 class FinanceRepository(Protocol):
+    async def get(self, case_id: int, *, lock: bool = False) -> Row | None: ...
+    async def search(self, *, query: str, state: str, limit: int, offset: int) -> list[Row]: ...
+    async def history(self, case: Row) -> dict[str, Any]: ...
+    async def register_action(self, request_id: UUID, values: Row, now: datetime) -> bool: ...
+    async def amend(self, case_id: int, **values: Any) -> Row: ...
+    async def alert(self, now: datetime) -> list[Row]: ...
+    async def summary(self, now: datetime) -> dict[str, Any]: ...
+
     async def report(
         self, *, key: str, kind: str, provider: str, now: datetime, details: dict[str, Any],
         order_id: int | None = None, attempt_id: int | None = None,
@@ -150,6 +158,14 @@ class RefundRepository(Protocol):
         self, provider: str, refund_id: str, *, attempt_id: int, amount_minor: int, currency: str,
         event_id: int, now: datetime,
     ) -> str | None: ...
+
+
+class PaymentReportRepository(Protocol):
+    async def next_start(self, initial: datetime) -> datetime: ...
+    async def compare(self, start: datetime, stop: datetime) -> tuple[list[dict[str, Any]], list[Row]]: ...
+    async def save(
+        self, start: datetime, stop: datetime, *, now: datetime, totals: list[dict[str, Any]], findings: int, statement_checked: bool,
+    ) -> None: ...
 
 
 class PaymentRepository(Protocol):
@@ -612,6 +628,7 @@ class UnitOfWork(Protocol):
     finance: FinanceRepository
     checks: PaymentCheckRepository
     refunds: RefundRepository
+    reports: PaymentReportRepository
     payments: PaymentRepository
     servers: ServerRepository
     vpn: VpnRepository

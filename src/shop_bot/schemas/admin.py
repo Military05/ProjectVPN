@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from shop_bot.domain.errors import DomainValidationError
 from shop_bot.domain.vpn.validation import validate_vless_endpoint
+
+
+class PaymentCaseAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    request_id: UUID | None = None
+    action: Literal["take", "retry", "transfer", "close"]
+    operator: str = Field(min_length=1, max_length=80)
+    assignee: str | None = Field(default=None, min_length=1, max_length=80)
+    reason: str | None = Field(default=None, min_length=3, max_length=500)
 
 
 class RefundLookupRequest(BaseModel):

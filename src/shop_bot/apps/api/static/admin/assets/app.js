@@ -19,6 +19,7 @@
     "subscriptions",
     "vpn",
     "payments",
+    "finance",
     "nodes",
     "tasks",
   ]);
@@ -30,6 +31,8 @@
     ["vpn", "/admin/vpn-configurations"],
     ["expiry", "/admin/vpn-expiry/metrics"],
     ["payments", "/admin/payment-orders"],
+    ["finance", "/admin/payment-cases"],
+    ["reports", "/admin/payment-reports"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
     ["live", "/health/live", { public: true }],
@@ -43,6 +46,7 @@
     { key: "nodes", label: "Узлы", icon: "◆", title: "Узлы", kicker: "Multinode" },
     { key: "plans", label: "Тарифы", icon: "₽", title: "Тарифы", kicker: "Продажи" },
     { key: "payments", label: "Платежи", icon: "↗", title: "Платежи", kicker: "Финансы" },
+    { key: "finance", label: "Сверка", icon: "≋", title: "Сверка платежей", kicker: "Финансы" },
     { key: "subscriptions", label: "Подписки", icon: "◴", title: "Подписки", kicker: "Доступ" },
     { key: "vpn", label: "VPN-конфиги", icon: "⌘", title: "VPN-конфиги", kicker: "Доступы" },
     { key: "tasks", label: "Задачи", icon: "↻", title: "Задачи узлов", kicker: "Очередь" },
@@ -61,6 +65,7 @@
     pagination: {},
     serverPagination: {},
     lastLoadedAt: null,
+    financeOperator: "",
   };
 
   const PAGE_RENDERERS = {
@@ -70,6 +75,7 @@
     nodes: renderNodes,
     plans: renderPlans,
     payments: renderPayments,
+    finance: renderFinance,
     subscriptions: renderSubscriptions,
     vpn: renderVpn,
     tasks: renderTasks,
@@ -82,6 +88,7 @@
   function init() {
     renderNav();
     bindGlobalEvents();
+    window.setInterval(checkDutyAlerts, 60000);
     state.route = getRouteFromHash();
     window.addEventListener("hashchange", () => {
       state.route = getRouteFromHash();
@@ -107,6 +114,7 @@
     $("#main-content").addEventListener("click", handleMainClick);
     $("#main-content").addEventListener("input", handleMainInput);
     $("#main-content").addEventListener("change", handleMainChange);
+    $("#main-content").addEventListener("submit", searchFinance);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && $("#modal-root").innerHTML.trim()) {
         closeDialog();
@@ -159,6 +167,10 @@
   function logout() {
     state.token = "";
     state.data = {};
+    state.financeOperator = "";
+    state.search = {};
+    state.filters = {};
+    closeDialog();
     state.errors = {};
     state.serverPagination = {};
     sessionStorage.removeItem(STORAGE_KEY);
@@ -229,7 +241,10 @@
     const requestPath = requestedPage
       ? `${path}?limit=${SERVER_PAGE_SIZE}&offset=${requestedPage.offset}`
       : path;
-    const result = await apiRequest(requestPath, {}, { ...(options || {}), requestedPage });
+    const filter = key === "finance"
+      ? `&q=${encodeURIComponent(state.search.finance || "")}&state=${encodeURIComponent(getFilter("finance", "status", "active"))}`
+      : "";
+    const result = await apiRequest(requestPath + filter, {}, { ...(options || {}), requestedPage });
     if (requestedPage) {
       return { key, data: result.data, page: result.page };
     }
@@ -299,6 +314,8 @@
         <a class="nav-item${active}" href="#/${item.key}" aria-current="${active ? "page" : "false"}">
           <span class="nav-icon" aria-hidden="true">${item.icon}</span>
           <span>${escapeHtml(item.label)}</span>
+          ${item.key === "finance" && state.data.reports?.overdue
+            ? `<span class="badge badge-danger" aria-label="Просрочено">${Number(state.data.reports.overdue)}</span>` : ""}
         </a>
       `;
     }).join("");
@@ -365,6 +382,8 @@
         success: "Сверка подписок запущена.",
       }),
       markPaid: () => markPaymentPaid(Number(id)),
+      financeDetail: () => openFinanceCase(Number(id)),
+      recordRefund: () => openRefundForm(Number(id)),
       provision: () => provisionSubscription(Number(id)),
       checkExpiry: () => openExpiryDialog(Number(id), "check"),
       retryExpiry: () => openExpiryDialog(Number(id), "retry"),
@@ -479,13 +498,14 @@
     const nodes = data("nodes");
     const tasks = data("tasks");
     const paidPayments = payments.filter(isPaidOrder);
-    const revenue = paidPayments.reduce((sum, order) => sum + Number(order.amount_minor || 0), 0);
+    const revenue = revenueByCurrency(paidPayments);
     const activeSubscriptions = subscriptions.filter((item) => subscriptionStatus(item) === "active");
     const activeVpn = vpn.filter((item) => item.status === "active");
     const onlineNodes = nodes.filter((node) => getNodeStatus(node) === "online");
     const pendingTasks = tasks.filter((task) => ["pending", "retrying"].includes(String(task.status)));
 
     const warnings = [];
+    if (state.data.reports?.overdue) warnings.push(`В разделе «Сверка» дежурного ждут просроченные случаи — ${state.data.reports.overdue}.`);
     if (!tariffs.length) warnings.push("Создайте первый тариф, чтобы бот мог продавать подписки.");
     if (!servers.length) warnings.push("Добавьте сервер с публичным VLESS host.");
     if (!endpoints.length) warnings.push("Добавьте endpoint, чтобы выдавать рабочие конфигурации.");
@@ -507,7 +527,7 @@
       <section class="grid-4" aria-label="Ключевые метрики">
         ${statCard("Активные подписки", activeSubscriptions.length, "На загруженной странице")}
         ${statCard("VPN-конфиги", activeVpn.length, "Активные на загруженной странице")}
-        ${statCard("Оплачено", formatMoney(revenue, payments[0]?.currency || "RUB"), `${paidPayments.length} на загруженной странице`)}
+        ${statCard("Оплачено", revenue, `${paidPayments.length} на загруженной странице`)}
         ${statCard("Узлы онлайн", `${onlineNodes.length}/${nodes.length || 0}`, `${pendingTasks.length} задач на загруженной странице`)}
       </section>
       <section class="grid-2 mt-5">
@@ -801,6 +821,312 @@
     `;
   }
 
+  function revenueByCurrency(payments) {
+    const totals = new Map();
+    for (const row of payments) {
+      const currency = row.currency || "RUB";
+      totals.set(currency, (totals.get(currency) || 0) + Number(row.amount_minor || 0));
+    }
+    return Array.from(totals, ([currency, minor]) => formatMoney(minor, currency)).join(" · ") || "—";
+  }
+
+  function paymentActions(row) {
+    const id = Number(row.payment_order_id);
+    if (!isPaidOrder(row)) {
+      return `<button class="btn btn-secondary btn-sm" type="button" data-action="markPaid" data-id="${id}">Отметить оплаченным</button>`;
+    }
+    return row.provider === "yookassa"
+      ? `<button class="btn btn-secondary btn-sm" type="button" data-action="recordRefund" data-id="${id}">Учесть заявку на возврат</button>`
+      : `<span class="muted">Оплачен</span>`;
+  }
+
+  async function checkDutyAlerts() {
+    const token = state.token;
+    if (!token || state.loading || document.hidden) return;
+    try {
+      const summary = await apiRequest("/admin/payment-reports");
+      if (state.token !== token) return;
+      const previous = state.data.reports || {};
+      state.data.reports = summary;
+      if (summary.alerted && summary.last_alert !== previous.last_alert) {
+        showToast("warning", "Дежурному по платежам", `Просрочено случаев — ${summary.overdue}. Откройте раздел «Сверка».`);
+      }
+      renderNav();
+      if (state.route === "finance" && !$("#modal-root").innerHTML.trim() && !document.activeElement?.closest("#finance-search")) {
+        const updated = await fetchDataset(DATASETS.find(([key]) => key === "finance"));
+        if (state.token !== token || state.route !== "finance" || document.activeElement?.closest("#finance-search")) return;
+        state.data.finance = updated.data;
+        state.serverPagination.finance = updated.page;
+        renderRoute();
+      }
+    } catch (error) {
+      if (error.status === 401 && state.token === token) logout();
+    }
+  }
+
+  async function searchFinance(event) {
+    if (event.target.id !== "finance-search") return;
+    event.preventDefault();
+    const form = event.target;
+    const values = getFormPayload(form);
+    const button = form.querySelector("button");
+    state.search.finance = values.query || "";
+    setFilter("finance", "status", values.mode);
+    delete state.serverPagination.finance;
+    setButtonPending(button, true, "Ищем…");
+    try {
+      const result = await fetchDataset(DATASETS.find(([key]) => key === "finance"));
+      state.data.finance = result.data;
+      state.serverPagination.finance = result.page;
+      delete state.errors.finance;
+      renderRoute();
+    } catch (error) {
+      showToast("danger", "Поиск не выполнен", humanizeError(error));
+    } finally {
+      if (button.isConnected) setButtonPending(button, false);
+    }
+  }
+
+  function financeLabel(value) {
+    const labels = {
+      assigned_for_review: "Разбор обращения", repeat_provider_check: "Повторная сверка",
+      statement_unavailable: "Не получена выписка", statement_received: "Выписка получена",
+      payment_verified: "Оплата проверена", refund_verified: "Возврат подтверждён", wrong_operation: "Чужая операция",
+      wrong_amount: "Сумма или валюта не совпадает", invoice_uncertain: "Счёт не подтверждён",
+      open: "Новый", assigned: "В работе", closed: "Закрыт", duty: "Дежурный",
+      unknown_attempt: "Не найдена попытка", settlement_mismatch: "Расхождение при оплате",
+      event_conflict: "Конфликт данных", early_refund: "Возврат до оплаты", refund_excess: "Превышена сумма возврата",
+      refund_wrong_attempt: "Возврат другой оплаты", unmapped_refund: "Не найден период",
+      refund_request_mismatch: "Несовпадение заявки", extra_payment: "Повторная оплата", stale_payment: "Поздняя оплата",
+      legacy_operation: "Архивная операция", check_required: "Проверка оплаты",
+      refund_scan: "Сбой поиска возвратов", refund_request: "Заявка на возврат", missing_period: "Нет оплаченного периода",
+      period_without_basis: "Период без основания", unbalanced_day: "Расхождение за сутки",
+      order_created: "Заказ создан", order_paid: "Оплата подтверждена", attempt: "Попытка оплаты",
+      invoice_created: "Счёт создан", payment_paid: "Поступление", refund_succeeded: "Возврат",
+      period: "Период подписки", access_confirmed: "Выдан доступ", lookup: "Сверка", observation: "Ответ провайдера",
+      reported: "Открыт случай", take: "Взято в работу", transfer: "Передача", retry: "Запрошена сверка",
+      close: "Решение", alert: "Уведомление дежурному", pending: "Ожидается", paid: "Оплачено",
+      cancelled: "Отмена", temporary: "Временная ошибка", not_found: "Операция не найдена",
+      unavailable: "Сервис недоступен", scheduled: "Запланировано", waiting: "Ожидание", confirmed: "Подтверждено",
+      amount_minor: "Сумма", currency: "Валюта", payment_order_id: "Заказ", provider: "Провайдер",
+      provider_payment_id: "Платёж", payment_attempt_id: "Попытка", provider_refund_id: "Возврат",
+      event_type: "Тип операции", payment_status: "Статус платежа", subscription_period_id: "Оплаченный период",
+    };
+    return Object.hasOwn(labels, value) ? labels[value] : String(value || "—");
+  }
+
+  function reportSummary(report) {
+    const dates = escapeHtml(String(report.period_start).slice(0, 10));
+    const entries = (report.totals || []).map((r) => {
+      const matched = r.observed_count === r.booked_count && r.observed_minor === r.booked_minor
+        && (r.statement_count == null || (r.statement_count === r.booked_count && r.statement_minor === r.booked_minor));
+      return `<div class="finance-report">
+        <strong>${escapeHtml(r.provider)} · ${escapeHtml(financeLabel(r.kind))} · ${escapeHtml(r.currency)}</strong>
+        <span>Подтверждено · ${Number(r.observed_count)} на ${escapeHtml(formatMoney(r.observed_minor, r.currency))}
+          ${r.statement_count == null ? "" : smallDetails(`Выписка · ${r.statement_count} на ${formatMoney(r.statement_minor, r.currency)}`)}
+        </span>
+        <span>Учтено · ${Number(r.booked_count)} на ${escapeHtml(formatMoney(r.booked_minor, r.currency))}</span>
+        <span class="badge badge-${matched ? "success" : "danger"}">${matched ? "Совпадает" : "Расхождение"}</span>
+      </div>`;
+    }).join("");
+    return `<details class="card finance-report-card"><summary>${dates} UTC · ${report.statement_checked ? "С выпиской ЮKassa" : "По полученным событиям"} · Отклонений — ${Number(report.findings)}</summary>
+      ${entries || "<p class='muted'>Поступлений и возвратов за сутки нет.</p>"}</details>`;
+  }
+
+  function renderFinance() {
+    const summary = state.data.reports || {};
+    const mode = getFilter("finance", "status", "active");
+    const filters = [["active","Все незакрытые"],["open","Новые"],["assigned","В работе"],["closed","Закрытые"],["all","Вся история"]];
+    return `<div class="stack-lg finance-page">
+      <section class="grid-3" aria-label="Очередь финансовых расхождений">
+        ${statCard("Открыто", summary.active ?? "—", "По всем заказам")}
+        ${statCard("Просрочено", summary.overdue ?? "—", "Требуют решения дежурного")}
+        ${statCard("Уведомлено", summary.alerted ?? "—", "По незакрытым случаям")}
+      </section>
+      ${state.errors.finance || state.errors.reports ? alertBox("warning", "Данные неполные", "Обновите очередь после восстановления связи.") : ""}
+      ${summary.overdue ? alertBox("warning", "Дежурному по платежам", "Сначала проверьте просроченные случаи. Они расположены в начале очереди.") : ""}
+      <section aria-label="Финансовые случаи">
+        <form id="finance-search" class="filter-bar">
+          <div class="filter-controls">
+            <label class="field field-fluid"><span class="field-label">Номер заказа, попытки, внешний ID или сотрудник</span>
+              <input type="search" class="input" name="query" maxlength="150" value="${escapeAttr(state.search.finance || "")}" placeholder="По всем страницам" /></label>
+            <label class="field"><span class="field-label">Состояние</span>
+              <select class="select" name="mode">${filters.map(([key,label]) => `<option value="${key}" ${key === mode ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          </div>
+          <button type="submit" class="btn btn-primary">Найти</button>
+        </form>
+        ${renderTable({
+          route: "finance", rows: data("finance"),
+          empty: emptyState("Нет случаев по выбранным условиям", "Проверьте фильтр или выберите всю историю.", "✓"),
+          columns: [
+            { label: "Случай", render: (row) => titleCell(`№${row.payment_case_id} · ${financeLabel(row.kind)}`,
+                `Заказ ${row.payment_order_id || "—"} · попытка ${row.payment_attempt_id || "—"}`) },
+            { label: "Состояние", render: (row) => titleCell(financeLabel(row.status), financeLabel(row.assignee)) },
+            { label: "Срок решения", render: (row) => titleCell(formatTermDate(row.due_at),
+                `${row.overdue ? "Просрочено · " : ""}${row.status === "closed" ? "Закрыт за" : "Открыт"} ${Math.floor(row.age_seconds / 60)} мин`) },
+            { label: "Операция", render: (row) => titleCell(row.provider, row.provider_refund_id || row.provider_payment_id) },
+            { label: "", render: (row) => `<button type="button" class="btn btn-secondary btn-sm" data-action="financeDetail" data-id="${Number(row.payment_case_id)}">Открыть</button>` },
+          ],
+        })}
+      </section>
+      <section class="stack-sm"><h2 class="card-title">Сверка за сутки</h2>
+      <p class="muted">Сравниваем полученные подтверждения провайдера с проводками по каждой валюте.</p>
+      ${summary.reports?.map(reportSummary).join("") || `<p class="muted">${summary.enabled ? "Ещё нет закрытых суток." : "Ежедневные отчёты выключены."}</p>`}
+      </section>
+    </div>`;
+  }
+
+  function financeTimeline(detail) {
+    const item = detail.case;
+    const differences = (item.details?.fields || []).map(financeLabel).join(", ");
+    const rows = detail.timeline.map((step) => {
+      const amount = step.amount_minor != null ? formatMoney(step.amount_minor, step.currency) : "";
+      const notes = [step.operator, step.assignee, step.event_type, step.provider_payment_id,
+        step.reason && financeLabel(step.reason), amount,
+        step.starts_at && `${formatTermDate(step.starts_at)} — ${formatTermDate(step.expires_at)}`,
+        step.configuration_id && `VPN №${step.configuration_id}`].filter(Boolean).join(" · ");
+      return `<li><time>${formatTermDate(step.at)}</time><div>${titleCell(financeLabel(step.action || step.type), notes)}</div></li>`;
+    }).join("");
+    const check = detail.check;
+    const summary = detail.order
+      ? `Заказ №${detail.order.payment_order_id} · ${formatMoney(detail.order.amount_minor, detail.order.currency)}`
+      : "Заказ пока не сопоставлен";
+    const context = item.details || {};
+    const extra = [
+      item.provider_payment_id && `Платёж ${item.provider_payment_id}`,
+      item.provider_refund_id && `Возврат ${item.provider_refund_id}`,
+      context.reported_order && `Передан заказ №${context.reported_order}`,
+      context.amount_minor != null && `Сумма операции ${formatMoney(context.amount_minor, context.currency || detail.order?.currency)}`,
+      context.reason && financeLabel(context.reason),
+      context.period && `Сутки ${context.period} UTC`,
+      context.reference && `Запись №${context.reference}`,
+      context.observed_count != null && `Подтверждено ${context.observed_count} на ${formatMoney(context.observed_minor, context.currency)}`,
+      context.statement_count != null && `Выписка · ${context.statement_count} на ${formatMoney(context.statement_minor, context.currency)}`,
+      context.booked_count != null && `Учтено ${context.booked_count} на ${formatMoney(context.booked_minor, context.currency)}`,
+      item.resolution,
+    ].filter(Boolean);
+    return `<div class="stack-sm finance-detail">
+      ${titleCell(summary, `Ответственный · ${financeLabel(item.assignee)} · срок ${formatTermDate(item.due_at)}`)}
+      ${extra.map(smallDetails).join("")}
+      ${check ? smallDetails(`Сверок — ${check.attempts} · ${financeLabel(check.last_reason)}`) : ""}
+      ${differences ? alertBox("warning", "Проверить поля", differences) : ""}
+      <ol class="finance-timeline">${rows}</ol></div>`;
+  }
+
+  const operatorField = () => field("operator", "Сотрудник", "text", {
+    required: true, maxlength: "80", value: state.financeOperator, placeholder: "Имя ответственного",
+  });
+
+  async function openFinanceCase(id) {
+    let detail;
+    try {
+      detail = await apiRequest(`/admin/payment-cases/${id}`);
+    } catch (error) {
+      showToast("danger", "Случай не загрузился", humanizeError(error));
+      return;
+    }
+    const item = detail.case;
+    const requestId = financeRequestId();
+    const request = detail.requests.find((r) => r.request_id === item.details.request_id && r.status === "waiting");
+    const choices = [];
+    if (item.status === "open") choices.push(["take", "Взять в работу"]);
+    if (item.status === "assigned") {
+      if (request) choices.push(["refund", "Проверить эту заявку на возврат"]);
+      else if (item.kind === "unknown_attempt" || (state.data.reports?.checks_enabled && detail.check)) {
+        choices.push(["retry", "Повторить сверку"]);
+      }
+      choices.push(["transfer", "Передать сотруднику"], ["close", "Закрыть с основанием"]);
+    }
+    const formHtml = choices.length ? `<form id="finance-action" class="stack">
+        <div class="grid-2">${operatorField()}${selectField("action", "Действие", choices)}</div>
+        <div data-when="transfer">${field("assignee", "Новый ответственный", "text", { maxlength: "80" })}</div>
+        <div data-when="close transfer">${field("reason", "Основание решения", "text", { maxlength: "500",
+          help: "Запишите результат проверки. Закрытие случая не меняет оплату или доступ." })}</div>
+        ${request ? `<div data-when="refund">${field("provider_refund_id", "ID возврата в ЮKassa", "text", {
+          maxlength: "128", value: request.provider_refund_id, help: "Проверяется только исходная заявка.",
+        })}</div>` : ""}
+      </form>` : "";
+    openDialog({
+      title: `№${id} · ${financeLabel(item.kind)}`,
+      subtitle: `${financeLabel(item.status)} · Наблюдений — ${item.occurrences}`,
+      body: `<div class="stack-lg">${financeTimeline(detail)}${formHtml}</div>`,
+      footer: `<button type="button" class="btn btn-ghost" data-dialog-close>Назад</button>
+        ${formHtml ? '<button class="btn btn-primary" type="submit" form="finance-action">Выполнить</button>' : ""}`,
+      onMount: (root) => {
+        const form = $("#finance-action", root);
+        if (!form) return;
+        const action = form.elements.namedItem("action");
+        const reveal = () => $$("[data-when]", form).forEach((el) => {
+          el.hidden = !el.dataset.when.split(" ").includes(action.value);
+        });
+        reveal();
+        action.addEventListener("change", reveal);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const fields = getFormPayload(form);
+          const errors = {};
+          if (!fields.operator) errors.operator = "Укажите имя.";
+          if (fields.action === "transfer" && !fields.assignee) errors.assignee = "Выберите ответственного.";
+          if (["transfer", "close"].includes(fields.action) && fields.reason.length < 3) errors.reason = "Укажите основание.";
+          if (fields.action === "refund" && !fields.provider_refund_id) errors.provider_refund_id = "Укажите ID возврата.";
+          if (showFormErrors(form, errors)) return;
+          await submitDialogForm(form, async () => {
+            const refund = fields.action === "refund";
+            const url = refund ? `/admin/refund-requests/${request.request_id}/check` : `/admin/payment-cases/${id}/actions`;
+            const body = refund ? { operator: fields.operator, provider_refund_id: fields.provider_refund_id }
+              : { request_id: requestId, action: fields.action, operator: fields.operator };
+            if (fields.action === "transfer") body.assignee = fields.assignee;
+            if (["transfer", "close"].includes(fields.action)) body.reason = fields.reason;
+            const result = await apiRequest(url, { method: "POST", body: JSON.stringify(body) });
+            state.financeOperator = fields.operator;
+            await refreshAfterMutation(`Случай №${id}`, refund ? financeLabel(result.last_issue || result.status)
+              : (fields.action === "retry" ? "Сверка запрошена." : "Решение сохранено."));
+          });
+        });
+      },
+    });
+  }
+
+  function financeRequestId() {
+    return crypto.randomUUID?.() || "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (digit) =>
+      (Number(digit) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(digit) / 4)))).toString(16));
+  }
+
+  function openRefundForm(id) {
+    const requestId = financeRequestId();
+    openDialog({
+      title: `Заявка на возврат · заказ №${id}`,
+      subtitle: "Только регистрация для сверки. Команда на перевод денег не отправляется.",
+      body: `<form id="refund-form" class="stack">
+        ${operatorField()}
+        ${field("amount_minor", "Сумма в минимальных единицах", "number", { required: true, min: 1, step: 1, help: "Для рублей укажите копейки." })}
+        ${field("provider_refund_id", "Внешний ID возврата, если известен", "text", { maxlength: "128" })}
+        ${field("reason", "Основание", "text", { required: true, maxlength: "300" })}
+      </form>`,
+      footer: `<button class="btn btn-ghost" type="button" data-dialog-close>Отмена</button>
+        <button class="btn btn-primary" type="submit" form="refund-form">Зарегистрировать</button>`,
+      onMount: (root) => {
+        const form = $("#refund-form", root);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const body = getFormPayload(form);
+          body.amount_minor = Number(body.amount_minor);
+          const errors = {};
+          if (!Number.isSafeInteger(body.amount_minor) || body.amount_minor < 1) errors.amount_minor = "Введите целое число.";
+          if (body.reason.length < 3) errors.reason = "Укажите основание.";
+          if (showFormErrors(form, errors)) return;
+          if (!body.provider_refund_id) delete body.provider_refund_id;
+          body.request_id = requestId;
+          await submitDialogForm(form, async () => {
+            await apiRequest(`/admin/payment-orders/${id}/refund-requests`, { method: "POST", body: JSON.stringify(body) });
+            state.financeOperator = body.operator;
+            await refreshAfterMutation("Заявка сохранена", "Проверить ответ можно в разделе «Сверка».");
+          });
+        });
+      },
+    });
+  }
+
   function renderPayments() {
     const rows = applySearchAndStatus("payments", data("payments"), (row) => [
       row.payment_order_id,
@@ -827,7 +1153,7 @@
           { label: "Сумма", render: (row) => titleCell(formatMoney(row.amount_minor, row.currency), `${row.requested_period_days || "?"} дн.`) },
           { label: "Статус", render: (row) => badge(row.status) },
           { label: "Создан", render: (row) => formatDateTime(row.created_at) },
-          { label: "Действия", render: (row) => isPaidOrder(row) ? `<span class="muted">Оплачен</span>` : `<button class="btn btn-secondary btn-sm" type="button" data-action="markPaid" data-id="${row.payment_order_id}">Отметить оплаченным</button>` },
+          { label: "Действия", render: paymentActions },
         ],
       })}
     `;
@@ -1608,7 +1934,7 @@
       : "На текущей странице записей нет";
     return `
       <div class="pagination" aria-label="Серверная пагинация">
-        <span class="pagination-copy muted">Страница ${pageNumber}. ${range}; это не полный список.</span>
+        <span class="pagination-copy muted">Страница ${pageNumber}. ${range} (это не полный список).</span>
         <div class="pagination-actions">
           <button class="btn btn-secondary btn-sm" type="button" ${page.offset === 0 ? "disabled" : ""} data-action="changeServerPage" data-page-dataset="${route}" data-page-direction="previous">Назад</button>
           <button class="btn btn-secondary btn-sm" type="button" ${page.hasMore ? "" : "disabled"} data-action="changeServerPage" data-page-dataset="${route}" data-page-direction="next">Вперёд</button>

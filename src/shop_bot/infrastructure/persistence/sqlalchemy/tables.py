@@ -1058,3 +1058,53 @@ Index("uq_payment_refund_pending", payment_refund_requests.c.payment_attempt_id,
 Index("uq_payment_refund_external", payment_refund_requests.c.provider, payment_refund_requests.c.provider_refund_id, unique=True,
       postgresql_where=text("provider_refund_id IS NOT NULL"))
 Index("idx_payment_refund_requests_order", payment_refund_requests.c.payment_order_id)
+
+
+payment_report_cursor = Table(
+    "payment_report_cursor",
+    metadata,
+    Column("singleton", Boolean, primary_key=True),
+    Column("next_start", DateTime(timezone=True), nullable=False),
+    CheckConstraint("singleton", name="singleton"),
+)
+
+
+payment_reports = Table(
+    "payment_reports",
+    metadata,
+    Column("period_start", DateTime(timezone=True), primary_key=True),
+    Column("period_end", DateTime(timezone=True), nullable=False),
+    Column("generated_at", DateTime(timezone=True), nullable=False),
+    Column("totals", json_type, nullable=False),
+    Column("statement_checked", Boolean, nullable=False, server_default=text("false")),
+    Column("findings", Integer, nullable=False),
+    CheckConstraint("period_end > period_start AND findings >= 0", name="window"),
+)
+Index("idx_payment_events_occurred", payment_events.c.occurred_at)
+Index("idx_payment_orders_paid", payment_orders.c.paid_at, postgresql_where=text("paid_at IS NOT NULL"))
+Index("idx_subscription_periods_created", subscription_periods.c.created_at)
+Index("idx_provider_transactions_created", provider_transactions.c.created_at)
+
+
+payment_case_actions = Table(
+    "payment_case_actions",
+    metadata,
+    Column("request_id", UUID(as_uuid=True), primary_key=True),
+    Column("payment_case_id", BigInteger, ForeignKey("payment_cases.payment_case_id", ondelete="RESTRICT"), nullable=False),
+    Column("operator", Text, nullable=False),
+    Column("action", Text, nullable=False),
+    Column("assignee", Text),
+    Column("reason", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("action IN ('take','retry','transfer','close') AND btrim(reason) <> ''", name="case_action"),
+)
+Index("idx_payment_case_actions_case", payment_case_actions.c.payment_case_id, payment_case_actions.c.created_at)
+
+payment_duty_alerts = Table(
+    "payment_duty_alerts",
+    metadata,
+    Column("payment_case_id", BigInteger, ForeignKey("payment_cases.payment_case_id", ondelete="RESTRICT"), primary_key=True),
+    Column("assignee", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("idx_payment_duty_alerts_created", payment_duty_alerts.c.created_at)

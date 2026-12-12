@@ -25,6 +25,7 @@ from shop_bot.application.use_cases import (
     SyncNodeStatus,
 )
 from shop_bot.application.use_cases.check_order import CheckOrder
+from shop_bot.application.use_cases.finance_review import FinanceReview
 from shop_bot.application.use_cases.scan_refunds import ScanRefunds
 from shop_bot.application.use_cases.refund_requests import RefundRequests
 from shop_bot.application.use_cases.reconcile_payments import ReconcilePayments
@@ -48,6 +49,7 @@ class ApplicationServices:
     ingest_webhook: IngestWebhook
     process_payment: ProcessPayment
     reconcile_payments: ReconcilePayments
+    finance_review: FinanceReview
     check_order: CheckOrder
     scan_refunds: ScanRefunds
     refund_requests: RefundRequests
@@ -181,6 +183,12 @@ def _build_application_services(
         scan_refunds=ScanRefunds(
             uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue, clock=utcnow,
             enabled=settings.payment_refund_scan_enabled, timeout=settings.request_timeout_seconds,
+        ),
+        finance_review=FinanceReview(
+            uow_factory=uow_factory, job_queue=job_queue, clock=utcnow,
+            checks_enabled=settings.payment_reconciliation_enabled,
+            reports_enabled=settings.payment_reports_enabled or settings.payment_statement_enabled,
+            statement_gateway=payment_registry if settings.payment_statement_enabled else None,
         ),
         check_order=CheckOrder(
             uow_factory=uow_factory, job_queue=job_queue, clock=utcnow,

@@ -54,6 +54,15 @@ class RefundObservation:
     event: VerifiedPaymentEvent | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class StatementTotal:
+    provider: str
+    currency: str
+    kind: str
+    count: int
+    amount_minor: int
+
+
 class LookupIssue(StrEnum):
     NOT_FOUND = "not_found"
     TEMPORARY = "temporary"

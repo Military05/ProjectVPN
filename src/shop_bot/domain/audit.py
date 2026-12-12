@@ -7,6 +7,8 @@ class AuditEventName(StrEnum):
     PAYMENT_MANUALLY_SETTLED = "payment_manually_settled"
     REFUND_REQUEST_RECORDED = "refund_request_recorded"
     REFUND_REQUEST_CHECKED = "refund_request_checked"
+    FINANCE_CASE_ACTION = "finance_case_action"
+    FINANCE_DUTY_ALERT = "finance_duty_alert"
     PAYMENT_FAILED = "payment_failed"
     PAYMENT_EXPIRED = "payment_expired"
     PAYMENT_CANCELLED = "payment_cancelled"
@@ -23,5 +25,6 @@ class AuditEventName(StrEnum):
 
 class AuditAggregateType(StrEnum):
     SUBSCRIPTION = "subscription"
+    PAYMENT_CASE = "payment_case"
     PAYMENT_ORDER = "payment_order"
     VPN_CONFIGURATION = "vpn_configuration"

@@ -237,6 +237,8 @@ def upgrade() -> None:
         connection = op.get_bind()
         snapshot = connection.scalar(text("SELECT CURRENT_TIMESTAMP"))
         backfill_expiry_states(connection, as_of=snapshot)
+    # Large validation joins run before autovacuum has seen this new table.
+    op.execute("ANALYZE vpn_expiry_states")
 
 
 def downgrade() -> None:

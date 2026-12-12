@@ -1,11 +1,11 @@
 # Локальный запуск и полная проверка ProjectVPN
 
-Инструкция охватывает локальную проверку BASE-02. Она подходит для Linux Mint,
+Инструкция охватывает локальную проверку SUB-03 на схеме `20261212_0012`. Она подходит для Linux Mint,
 Ubuntu и другого Linux с Docker Compose v2.
 
 12.12.2026 в проверке BASE-02 прошли 392 теста на PostgreSQL 16.2 и Redis 6.2.14 без пропусков.
 Сервисы для этой проверки запущены локальными процессами. Ниже приведён вариант с Docker.
-Новая ревизия схемы — `20261212_0011`. Она добавляет недостающие записи
+Предыдущая ревизия `20261212_0011` добавляет недостающие записи
 статуса узлов, не меняя существующие данные. До первого опроса новый узел
 имеет статус `unknown`. По умолчанию worker опрашивает узлы при запуске и
 по минутному расписанию. Если вы меняли `NODE_STATUS_SYNC_INTERVAL_SECONDS`,
@@ -41,6 +41,10 @@ python3 --version
 либо используйте `sudo`, либо настройте Docker-группу по документации вашей ОС.
 
 ## 2. Скачать или обновить проект
+
+Публичный `main` на момент проверки заканчивается на `912d639`. Для проверки
+SUB-03 нужна локальная ветка `codex/sub-03-expiry-state` или её копия из
+проверенного пакета. В восстановленной копии сразу переходите к разделу 3.
 
 Первое скачивание:
 
@@ -180,7 +184,7 @@ docker compose exec -T redis redis-cli ping
 Ожидается:
 
 ```text
-20261212_0011
+20261212_0012
 PONG
 ```
 
@@ -277,7 +281,14 @@ docker exec projectvpn-test-postgres \
 docker exec projectvpn-test-redis redis-cli ping
 ```
 
-Передайте адреса всем трём PostgreSQL-наборам:
+Используйте только одноразовую БД. Тест миграции удаляет и заново создаёт
+схему `public`. Для него подготовьте отдельную базу в тестовом контейнере.
+
+```bash
+docker exec projectvpn-test-postgres createdb -U shopbot projectvpn_migration
+```
+
+Передайте адреса наборам тестов.
 
 ```bash
 export TEST_DATABASE_URL='postgresql+asyncpg://shopbot:local-test-password@127.0.0.1:55432/projectvpn_acceptance'
@@ -286,7 +297,7 @@ export REDIS_URL='redis://127.0.0.1:56379/0'
 export PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE03_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE12_TEST_DATABASE_URL="$TEST_DATABASE_URL"
-export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL="$TEST_DATABASE_URL"
+export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL='postgresql+asyncpg://shopbot:local-test-password@127.0.0.1:55432/projectvpn_migration'
 
 .venv/bin/python -m pytest -q
 .venv/bin/python -m compileall -q src tests alembic
@@ -308,6 +319,17 @@ node --test tests/admin_subscription_access.test.cjs
 Для подписки с 1 января и продления 21 января 2027 года поле `expires_at` остаётся равным 31 января, а `access_until` равно 2 марта. Во время разрыва кабинет возвращает `subscription = null`, `vpn_configuration = null` и дату следующего старта в `next_starts_at`. Сверка должна отозвать действующий профиль и возобновить выдачу с начала следующего периода. В списке администратора `status` относится к подписке, а `access_status` отражает состояние права на текущий момент.
 
 Полный прогон SUB-02 дал `417 passed, 6 failed` без пропусков. Все шесть падений относятся к `test_early_renewal_postgresql.py`. Кабинет показывает оплаченный срок, в модели XUI остаётся прежняя дата. Эти проверки блокируют выпуск до реализации и подтверждения синхронизации. Сохраните проверки дат и перепроверьте их после исправления.
+
+В SUB-03 проверяйте [хранение сроков и ревизий](docs/adr/0003-vpn-expiry-ru.md)
+на тех же одноразовых сервисах. Отдельно проверяются обе интеграции, повтор
+одного события в двух транзакциях, истечение аренды, возврат во время
+обновления и защита от устаревшего ответа.
+
+```bash
+.venv/bin/python -m pytest -q tests/unit/test_vpn_expiry.py \
+  tests/integration/test_vpn_expiry_postgresql.py \
+  tests/integration/test_migration_0010_postgresql.py
+```
 
 Для проверки повторной выдачи, возврата, одновременных покупок и отказа очереди используйте то же изолированное окружение.
 
@@ -332,6 +354,48 @@ unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL
 ```
 
 ## 10. Остановка, обновление и удаление данных
+
+### Переход с 0011 на 0012 на локальном стенде
+
+1. Остановите обработчики записи, дождитесь завершения активных заданий.
+   При работающей БД сохраните проверяемую резервную копию. Сверьте
+   количество профилей и платежей. Пример команды копирования приведён ниже.
+2. Оставьте запущенным только PostgreSQL. Из сборки SUB-03 выполните
+   `alembic upgrade head` и дождитесь успешного выхода. Перенос использует
+   единый момент UTC и порции по 1000 ID в одной транзакции. До фиксации
+   сохраняются блокировки DDL. При прерывании транзакция откатится.
+   Повторное заполнение добавляет только отсутствующие строки.
+3. До запуска сервисов проверьте версию, полноту переноса, количества
+   наблюдений и заданий. Сразу после первого перехода ожидаются версия
+   `20261212_0012`, ноль пропущенных профилей, ноль наблюдений и ноль заданий.
+   Сравните суммы и количество заказов со снимком до миграции.
+
+```sql
+SELECT version_num FROM alembic_version;
+SELECT count(*) AS missing FROM vpn_configurations v
+LEFT JOIN vpn_expiry_states e USING (vpn_configuration_id)
+WHERE e.vpn_configuration_id IS NULL;
+SELECT status, count(*), count(observed_at) AS observed
+FROM vpn_expiry_states GROUP BY status;
+SELECT count(*) AS tasks FROM vpn_expiry_tasks;
+SELECT currency, status, count(*), sum(amount_minor)
+FROM payment_orders GROUP BY currency, status;
+```
+
+4. Запустите Redis, агент, API и worker из одной сборки. Проверьте
+   `/health/ready`, журнал запуска worker и результаты тестовой выдачи.
+   Подключайте бота последним. Изменение срока в XUI остаётся выключенным.
+
+**Откат.** Остановите запись. Сборка с 0011 откажется работать на 0012.
+Команду `alembic downgrade 20261212_0011` выполняйте из новой сборки.
+Она разрешена, пока в БД есть только восстанавливаемые расчётные снимки.
+При наличии заданий, наблюдений, ревизий или ошибок защитная проверка
+отклонит откат. Сохраните данные, оставьте совместимую сборку на 0012
+и подготовьте исправление. Восстановление резервной копии проверяйте
+отдельно с учётом всех поступивших после неё платежей. После успешного
+отката проверьте версию и данные перед возвратом сборки 0011.
+
+### Общие команды Docker Compose для основной ветки
 
 Остановить проект, сохранив PostgreSQL volume:
 

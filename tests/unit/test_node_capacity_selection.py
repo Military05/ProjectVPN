@@ -148,9 +148,9 @@ class _Connection:
         self.scalar_statements: list[Any] = []
         self.execute_statements: list[Any] = []
 
-    async def scalar(self, statement: Any) -> int:
+    async def scalars(self, statement: Any) -> list[int]:
         self.scalar_statements.append(statement)
-        return 7
+        return [7]
 
     async def execute(self, statement: Any) -> _Result:
         self.execute_statements.append(statement)
@@ -180,6 +180,7 @@ async def test_revalidation_locks_node_before_capacity_snapshot() -> None:
     )
 
     assert "FOR UPDATE" in lock_sql
+    assert "ORDER BY nodes.node_id ASC" in lock_sql
     assert (
         "vpn_configurations.status IN "
         "('provisioning', 'active', 'failed', 'revoking', 'revoke_failed')"

@@ -183,6 +183,16 @@ class ServerRepository:
         result = await self.connection.execute(query)
         return list(result.mappings().all())
 
+    async def lock_nodes_in_order(self, node_ids: tuple[int, ...]) -> tuple[int, ...]:
+        """Lock existing candidates by ID. Callers must recheck membership and capacity."""
+        if not node_ids:
+            return ()
+        rows = await self.connection.scalars(
+            select(nodes.c.node_id).where(nodes.c.node_id.in_(set(node_ids)))
+            .order_by(nodes.c.node_id.asc()).with_for_update()
+        )
+        return tuple(rows)
+
     async def lock_and_revalidate_candidate(
         self,
         node_id: int,
@@ -195,12 +205,7 @@ class ServerRepository:
         # Lock first, then issue a second statement. Under PostgreSQL READ COMMITTED,
         # this guarantees the capacity query sees reservations committed while this
         # transaction was waiting for the node-row lock.
-        locked_node_id = await self.connection.scalar(
-            select(nodes.c.node_id)
-            .where(nodes.c.node_id == node_id)
-            .with_for_update()
-        )
-        if locked_node_id is None:
+        if await self.lock_nodes_in_order((node_id,)) != (node_id,):
             return None
         query = self._node_candidate_query().where(nodes.c.node_id == node_id)
         if endpoint_id is not None:

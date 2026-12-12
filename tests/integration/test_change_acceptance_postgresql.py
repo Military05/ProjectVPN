@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from arq.connections import RedisSettings, create_pool
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from shop_bot.application.commands.recover_payment_events import recover_payment_events
@@ -312,23 +313,11 @@ async def test_lost_redis_delivery_recovers_from_postgresql(engine: AsyncEngine)
         await redis.aclose()
 
 
-async def _checkout_event(engine: AsyncEngine) -> int:
-    await _orders(engine, 1)
-    async with SqlAlchemyUnitOfWork(engine) as uow:
-        await uow.payments.create_attempt(
-            payment_order_id=1, provider="first", provider_payment_id="invoice", status="pending",
-            payment_url="https://pay.example.test", payload={},
-        )
-        event = await uow.payments.create_payment_event(**_event(
-            "paid-once", payment_order_id=1, payment_attempt_id=1, provider_payment_id="invoice",
-            payment_status="paid", event_type="payment.paid", amount_minor=9900, currency="RUB",
-        ))
-        return event["payment_event_id"]
-
-
-async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngine) -> None:
+async def test_recover_paid_order_without_profile_exactly_once(
+    engine: AsyncEngine, checkout_factory, test_clock, delayed_reply,
+) -> None:
     """A committed payment can outlive a lost provisioning job (B01-F01)."""
-    event_id = await _checkout_event(engine)
+    event_id = (await checkout_factory())["payment_event_id"]
     async with engine.begin() as conn:
         await conn.execute(text("INSERT INTO servers (server_name, host) VALUES ('panel', 'example.invalid')"))
         await conn.execute(text("INSERT INTO server_endpoints (server_id, protocol, port) VALUES (1, 'vless', 443)"))
@@ -336,11 +325,8 @@ async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngi
     def uow():
         return SqlAlchemyUnitOfWork(engine)
 
-    now = datetime.now(UTC)
-    paid_at = now
-
-    def clock():
-        return now
+    clock = test_clock
+    paid_at = clock()
 
     queue = AsyncMock()
     payment = ProcessPayment(uow, ActivateSubscription(SubscriptionPolicy()), queue, clock)
@@ -349,7 +335,7 @@ async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngi
     queue.enqueue.assert_awaited_once_with(JobName.PROVISION_SUBSCRIPTION, sub_id)
     # Discard this first delivery. Another copy of the financial event must be a no-op.
     queue.reset_mock()
-    now += timedelta(minutes=10)
+    clock.advance(minutes=10)
     assert await payment.execute(payment_event_id=event_id) == {"status": "processed"}
     queue.enqueue.assert_not_awaited()
     reconcile = ReconcileSubscriptions(uow, queue, clock)
@@ -366,9 +352,15 @@ async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngi
     task_id = plan["panel_task_id"]
     queue.enqueue.assert_awaited_once_with(JobName.DISPATCH_PANEL_PROVISION_TASK, task_id)
     gateway = AsyncMock()
+    gateway.provision.side_effect = delayed_reply.send
     dispatch = DispatchPanelProvisionTask(uow, gateway, queue, retry_base_seconds=15, lease_seconds=60, clock=clock)
-    for _ in range(2):
-        assert (await dispatch.execute(panel_task_id=task_id))["status"] == "succeeded"
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        first = group.create_task(dispatch.execute(panel_task_id=task_id))
+        await delayed_reply.started.wait()
+        assert (await dispatch.execute(panel_task_id=task_id))["status"] == "in_progress"
+        delayed_reply.release.set()
+    assert first.result()["status"] == "succeeded"
+    assert (await dispatch.execute(panel_task_id=task_id))["status"] == "succeeded"
     gateway.provision.assert_awaited_once()
     assert gateway.provision.await_args.args[0]["expires_at"] == (paid_at + timedelta(days=30)).isoformat()
     queue.reset_mock()
@@ -384,3 +376,84 @@ async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngi
         ))).scalars().one() == 9900
         assert (await conn.execute(text("SELECT status FROM vpn_configurations"))).scalars().one() == "active"
         assert (await conn.execute(text("SELECT status, attempts FROM panel_provision_tasks"))).one() == ("succeeded", 1)
+
+
+async def test_payment_rollback_then_retry_same_event(
+    engine: AsyncEngine, checkout_factory, test_clock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event_id = (await checkout_factory())["payment_event_id"]
+    queue = AsyncMock()
+    case = ProcessPayment(
+        lambda: SqlAlchemyUnitOfWork(engine), ActivateSubscription(SubscriptionPolicy()), queue, test_clock,
+    )
+    original = PaymentRepository.save_event_entity
+
+    async def fail_after_final_write(repo, event):
+        await original(repo, event)
+        assert event.status == "processed"
+        raise RuntimeError("interrupt before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PaymentRepository, "save_event_entity", fail_after_final_write)
+        with pytest.raises(RuntimeError, match="interrupt before commit"):
+            await case.execute(payment_event_id=event_id)
+    queue.enqueue.assert_not_awaited()
+    async with engine.connect() as conn:
+        for table in ("subscriptions", "subscription_periods", "provider_transactions", "audit_events"):
+            assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+        for table, status in (("payment_orders", "pending"), ("payment_attempts", "pending"),
+                              ("payment_events", "received")):
+            assert (await conn.execute(text(f"SELECT status FROM {table}"))).scalar_one() == status
+
+    async with asyncio.timeout(5):
+        results = await asyncio.gather(*(case.execute(payment_event_id=event_id) for _ in range(2)))
+    assert all(r["status"] == "processed" for r in results)
+    assert sum("subscription_id" in r for r in results) == 1
+    queue.enqueue.assert_awaited_once()
+    async with engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM subscription_periods")) == 1
+        assert await conn.scalar(text("SELECT count(*) FROM provider_transactions")) == 1
+
+
+async def test_first_activation_locks_only_its_customer(engine: AsyncEngine, customer_factory) -> None:
+    first, other = await customer_factory(), await customer_factory()
+    async with SqlAlchemyUnitOfWork(engine) as owner:
+        assert await owner.subscriptions.get_active_entity_for_user(first, for_update=True) is None
+        async with engine.begin() as conn:
+            lock = text("SELECT user_id FROM users WHERE user_id = :id FOR NO KEY UPDATE NOWAIT")
+            assert await conn.scalar(lock, {"id": other}) == other
+            with pytest.raises(DBAPIError) as error:
+                await conn.scalar(lock, {"id": first})
+            assert error.value.orig.sqlstate == "55P03"  # lock_not_available
+
+
+async def test_two_first_purchases_serialize_for_one_customer(
+    engine: AsyncEngine, customer_factory, checkout_factory, test_clock,
+) -> None:
+    user_id = await customer_factory()
+    async with engine.begin() as conn:
+        tariff_id = await conn.scalar(text("INSERT INTO tariffs (tariff_name) VALUES ('month') RETURNING tariff_id"))
+    events = [await checkout_factory(user_id=user_id, tariff_id=tariff_id) for _ in range(2)]
+    case = ProcessPayment(
+        lambda: SqlAlchemyUnitOfWork(engine), ActivateSubscription(SubscriptionPolicy()), AsyncMock(), test_clock,
+    )
+    async with asyncio.timeout(5):
+        results = await asyncio.gather(*(case.execute(payment_event_id=e["payment_event_id"]) for e in events))
+    assert results[0]["subscription_id"] == results[1]["subscription_id"]
+    async with engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM subscriptions WHERE status='active'")) == 1
+        periods = (await conn.execute(text(
+            "SELECT starts_at, expires_at FROM subscription_periods ORDER BY starts_at"
+        ))).all()
+        assert periods == [(test_clock(), test_clock() + timedelta(days=30)),
+                           (test_clock() + timedelta(days=30), test_clock() + timedelta(days=60))]
+
+
+async def test_nodes_lock_once_in_id_order(engine: AsyncEngine) -> None:
+    async with SqlAlchemyUnitOfWork(engine) as owner:
+        for key in ("first", "second"):
+            await owner.nodes.create_node(node_key=key, display_name=key, api_base_url=f"https://{key}.invalid")
+    async with SqlAlchemyUnitOfWork(engine) as owner:
+        assert await owner.servers.lock_nodes_in_order((2, 1, 2, 404)) == (1, 2)
+        async with engine.begin() as conn:
+            assert not (await conn.execute(text("SELECT node_id FROM nodes FOR UPDATE SKIP LOCKED"))).all()

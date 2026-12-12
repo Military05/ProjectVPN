@@ -119,8 +119,20 @@ class ProcessPayment:
         )
         revoke_id: int | None = None
         if cumulative >= order.amount.minor:
-            period = await uow.subscriptions.get_period_by_payment_order_id(int(order.id), for_update=True)
-            if period is None:
+            # Renewal also locks subscription before period. The unlocked
+            # reference only tells us which subscription to lock first.
+            order_id = int(order.id)
+            ref = await uow.subscriptions.get_period_by_payment_order_id(order_id)
+            subscription = period = None
+            if ref is not None and ref.subscription_id is not None:
+                subscription = await uow.subscriptions.get_entity(ref.subscription_id, for_update=True)
+                period = await uow.subscriptions.get_period_by_payment_order_id(order_id, for_update=True)
+            if (
+                ref is None or subscription is None or period is None
+                or subscription.user_id != order.user_id
+                or subscription.id != ref.subscription_id or period.subscription_id != subscription.id
+                or period.id != ref.id or period.payment_order_id != order_id
+            ):
                 await uow.audit.append(
                     event_name=AuditEventName.REFUND_ENTITLEMENT_RECONCILIATION_REQUIRED,
                     aggregate_type=AuditAggregateType.PAYMENT_ORDER,
@@ -130,13 +142,12 @@ class ProcessPayment:
             else:
                 period.is_paid = False
                 await uow.subscriptions.save_period_entity(period)
-                subscription = await uow.subscriptions.get_entity(int(period.subscription_id), for_update=True)
                 current = await uow.subscriptions.get_current_period_entity(int(period.subscription_id), now)
                 if current is None:
                     active_vpn = await uow.vpn.get_active_entity_for_subscription(int(period.subscription_id))
                     if active_vpn is not None and active_vpn.id is not None:
                         revoke_id = int(active_vpn.id)
-                if subscription is not None and not await uow.subscriptions.has_funded_period_after(int(period.subscription_id), now):
+                if not await uow.subscriptions.has_funded_period_after(int(period.subscription_id), now):
                     subscription.expire(now)
                     await uow.subscriptions.save_entity(subscription)
         event.mark_processed(now)

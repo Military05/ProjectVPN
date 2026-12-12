@@ -110,6 +110,12 @@ class RevokeVpn:
             configuration = await uow.vpn.get_entity(vpn_configuration_id, for_update=True)
             if configuration is None:
                 return {"status": "missing"}
+            if (
+                configuration.subscription_id != subscription_id
+                or configuration.server_endpoint_id != config_row["server_endpoint_id"]
+            ):
+                # The earlier access check or routing decision is stale.
+                return {"status": "stale_attempt", "vpn_configuration_id": vpn_configuration_id}
 
             existing = await self._existing_current_revoke_task(
                 uow,

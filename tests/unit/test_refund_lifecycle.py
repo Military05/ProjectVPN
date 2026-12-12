@@ -152,3 +152,39 @@ async def test_full_refund_historical_unmapped_period_emits_reconciliation_audit
         "refund_entitlement_reconciliation_required",
     ]
     assert all(job[0] is not JobName.REVOKE_VPN_CONFIGURATION for job in queue.jobs)
+
+
+@pytest.mark.asyncio
+async def test_refund_rechecks_period_after_locking_subscription(monkeypatch: pytest.MonkeyPatch) -> None:
+    case, _, subs, _, _ = scenario(refund_minor=1000, cumulative=1000)
+    reads = []
+
+    async def period(order_id, *, for_update=False):
+        reads.append(("period", order_id, for_update))
+        return subs.period
+
+    async def subscription(sub_id, *, for_update=False):
+        reads.append(("subscription", sub_id, for_update))
+        return subs.subscription
+
+    monkeypatch.setattr(subs, "get_period_by_payment_order_id", period)
+    monkeypatch.setattr(subs, "get_entity", subscription)
+    await case.execute(payment_event_id=1)
+    assert reads == [("period", 1, False), ("subscription", 3, True), ("period", 1, True)]
+
+
+@pytest.mark.asyncio
+async def test_refund_does_not_change_a_relinked_period(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    case, _, subs, audit, queue = scenario(refund_minor=1000, cumulative=1000)
+    unrelated = replace(subs.period, subscription_id=8)
+
+    async def period(order_id, *, for_update=False):
+        return unrelated if for_update else subs.period
+
+    monkeypatch.setattr(subs, "get_period_by_payment_order_id", period)
+    await case.execute(payment_event_id=1)
+    assert unrelated.is_paid and subs.period.is_paid
+    assert [row["event_name"] for row in audit.events] == ["refund_entitlement_reconciliation_required"]
+    assert queue.jobs == []

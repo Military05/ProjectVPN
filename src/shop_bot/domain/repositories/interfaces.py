@@ -228,6 +228,8 @@ class ServerRepository(Protocol):
         stale_after_seconds: int = 180,
     ) -> list[Row]: ...
 
+    async def lock_nodes_in_order(self, node_ids: tuple[int, ...]) -> tuple[int, ...]: ...
+
     async def lock_and_revalidate_candidate(
         self,
         node_id: int,

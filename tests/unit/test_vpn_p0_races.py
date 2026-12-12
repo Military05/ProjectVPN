@@ -546,3 +546,16 @@ async def test_legacy_one_argument_worker_revoke_defaults_to_expiration(monkeypa
     result = await worker_main.revoke_vpn_configuration_job({"container": container}, 7)
     assert result == {"status": "ok"}
     assert captured == {"container": container, "vpn_configuration_id": 7, "reason": "expiration"}
+
+
+@pytest.mark.asyncio
+async def test_revoke_rechecks_subscription_after_lock() -> None:
+    state = State()
+    state.config.subscription_id = 2
+    queue = Queue()
+    result = await revoke_case(state, queue).execute(vpn_configuration_id=7, reason="expiration")
+    assert result["status"] == "stale_attempt"
+    assert state.lock_order == ["subscription", "vpn"]
+    assert state.config.status is VpnConfigurationStatus.ACTIVE
+    assert state.saved_configs == 0
+    assert not state.node_tasks and not queue.jobs

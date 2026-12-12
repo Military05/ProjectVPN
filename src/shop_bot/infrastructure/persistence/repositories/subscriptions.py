@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.domain.entities.subscription import Subscription, SubscriptionPeriod
 from shop_bot.infrastructure.persistence.sqlalchemy.mappers import subscription_from_row, subscription_period_from_row
-from shop_bot.infrastructure.persistence.sqlalchemy.tables import subscription_periods, subscriptions, tariff_specs, tariffs
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import subscription_periods, subscriptions, tariff_specs, tariffs, users
 
 
 class SubscriptionRepository:
@@ -17,6 +17,12 @@ class SubscriptionRepository:
         self.connection = connection
 
     async def lock_active_subscription_for_user(self, user_id: int) -> Mapping[str, Any] | None:
+        # A first purchase has no subscription row to lock. Serialize writers
+        # on the customer, then take a fresh READ COMMITTED snapshot. PostgreSQL
+        # FOR NO KEY UPDATE keeps foreign key checks on users compatible.
+        await self.connection.execute(
+            select(users.c.user_id).where(users.c.user_id == user_id).with_for_update(key_share=True)
+        )
         query: Select[Any] = (
             select(subscriptions)
             .where(subscriptions.c.user_id == user_id, subscriptions.c.status == "active")
@@ -170,13 +176,14 @@ class SubscriptionRepository:
         return subscription_from_row(row) if row is not None else None
 
     async def get_active_entity_for_user(self, user_id: int, *, for_update: bool = False) -> Subscription | None:
+        if for_update:
+            row = await self.lock_active_subscription_for_user(user_id)
+            return subscription_from_row(row) if row is not None else None
         query: Select[Any] = (
             select(subscriptions)
             .where(subscriptions.c.user_id == user_id, subscriptions.c.status == "active")
             .limit(1)
         )
-        if for_update:
-            query = query.with_for_update()
         result = await self.connection.execute(query)
         row = result.mappings().first()
         return subscription_from_row(row) if row is not None else None

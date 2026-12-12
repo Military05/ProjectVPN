@@ -7,6 +7,7 @@ from shop_bot.infrastructure.persistence.repositories.servers import ServerRepos
 from shop_bot.infrastructure.persistence.repositories.subscriptions import SubscriptionRepository
 from shop_bot.infrastructure.persistence.repositories.users import UserRepository
 from shop_bot.infrastructure.persistence.repositories.vpn import VpnRepository
+from shop_bot.infrastructure.persistence.repositories.vpn_expiry import VpnExpiryRepository
 
 __all__ = [
     "AdminRepository",
@@ -17,5 +18,6 @@ __all__ = [
     "ServerRepository",
     "SubscriptionRepository",
     "UserRepository",
+    "VpnExpiryRepository",
     "VpnRepository",
 ]

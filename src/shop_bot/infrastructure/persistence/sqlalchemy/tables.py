@@ -330,7 +330,7 @@ vpn_expiry_states = Table(
             (status = 'unknown' AND observed_at IS NULL)
             OR (status = 'pending' AND expiry_revision > 0)
             OR (observed_expires_at IS NOT NULL AND (
-                (status = 'confirmed' AND observed_expires_at = desired_expires_at)
+                (status IN ('confirmed', 'recheck') AND observed_expires_at = desired_expires_at)
                 OR (status = 'mismatch' AND observed_expires_at <> desired_expires_at)
             ))
         ))""",

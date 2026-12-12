@@ -181,6 +181,12 @@ class SubscriptionRepository:
             row["access_status"] = state
         return list(rows.values())
 
+    async def access_until(self, subscription_id: int, now: datetime) -> datetime | None:
+        """Reuse the paid interval fold, without joining a user's other subscriptions."""
+        source = select(subscriptions).where(subscriptions.c.subscription_id == subscription_id)
+        rows = await self._with_access(source, now)
+        return rows[0]["access_until"] if rows else None
+
     async def get_current_access_for_user(
         self, user_id: int, now: datetime, *, include_scheduled: bool = False
     ) -> Mapping[str, Any] | None:

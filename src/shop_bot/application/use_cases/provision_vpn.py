@@ -111,6 +111,8 @@ class ProvisionVpn:
                 return {"status": "no_current_access", "subscription_id": subscription_id}
             active = await uow.vpn.get_active_entity_for_subscription(subscription_id)
             if active is not None:
+                # The paid target can change without a new client or a panel read.
+                await uow.expiry.refresh(int(active.id), now=now)
                 return {"status": "active", "vpn_configuration_id": int(active.id)}
 
             latest = await uow.vpn.get_latest_entity_for_subscription(subscription_id)
@@ -146,6 +148,7 @@ class ProvisionVpn:
             )
             if configuration.id is None:
                 raise RuntimeError("VPN configuration was not persisted")
+            await uow.expiry.refresh(configuration.id, now=now)
             config_row = await uow.vpn.get_configuration_with_endpoint(configuration.id)
             if config_row is None:
                 raise RuntimeError("Failed to load VPN configuration row")
@@ -242,6 +245,7 @@ class ProvisionVpn:
                 subscription_id=latest.subscription_id,
                 vpn_configuration_id=latest.id,
             )
+        await uow.expiry.refresh(latest.id, now=now)
         config_row = await uow.vpn.get_configuration_with_endpoint(latest.id)
         if config_row is None:
             raise RuntimeError("Failed to load existing provisioning configuration")

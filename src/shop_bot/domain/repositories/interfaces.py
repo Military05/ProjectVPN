@@ -21,6 +21,7 @@ from shop_bot.domain.entities import (
     User,
     VpnConfiguration,
 )
+from shop_bot.domain.entities.vpn_expiry import VpnExpiryState, VpnExpiryTask
 from shop_bot.domain.node_health import NodeProbeClaim
 from shop_bot.domain.reconciliation import ReconciliationAnomaly
 
@@ -242,6 +243,40 @@ class ServerRepository(Protocol):
         now: datetime | None = None,
         stale_after_seconds: int = 180,
     ) -> Row | None: ...
+
+
+class VpnExpiryRepository(Protocol):
+    async def get_state(self, vpn_configuration_id: int) -> VpnExpiryState | None: ...
+
+    async def refresh(self, vpn_configuration_id: int, *, now: datetime) -> VpnExpiryState: ...
+
+    async def get_task(self, task_id: int) -> VpnExpiryTask | None: ...
+
+    async def plan(
+        self, vpn_configuration_id: int, *, event_key: str, now: datetime
+    ) -> VpnExpiryTask | None: ...
+
+    async def list_due_task_ids(self, now: datetime, limit: int = 100) -> list[int]: ...
+
+    async def list_stale_task_ids(self, now: datetime, limit: int = 100) -> list[int]: ...
+
+    async def claim(
+        self, task_id: int, *, now: datetime, lease_seconds: int = 60
+    ) -> VpnExpiryTask | None: ...
+
+    async def complete(
+        self, task_id: int, *, lease_token: UUID, observed_expires_at: datetime,
+        observed_at: datetime, now: datetime,
+    ) -> bool: ...
+
+    async def retry(
+        self, task_id: int, *, lease_token: UUID, error: str, next_retry_at: datetime, now: datetime,
+    ) -> bool: ...
+
+    async def observe(
+        self, vpn_configuration_id: int, *, vpn_generation: int, server_endpoint_id: int,
+        expiry_revision: int, observed_expires_at: datetime, observed_at: datetime,
+    ) -> bool: ...
 
 
 class VpnRepository(Protocol):
@@ -480,6 +515,7 @@ class UnitOfWork(Protocol):
     payments: PaymentRepository
     servers: ServerRepository
     vpn: VpnRepository
+    expiry: VpnExpiryRepository
     nodes: NodeRepository
     maintenance: MaintenanceRepository
     audit: AuditRepository

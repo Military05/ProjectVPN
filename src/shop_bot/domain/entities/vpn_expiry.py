@@ -12,6 +12,7 @@ from shop_bot.domain.errors import DomainValidationError, InvalidStateTransition
 class ExpiryStatus(StrEnum):
     NO_ACCESS = "no_access"
     UNKNOWN = "unknown"
+    RECHECK = "recheck"
     PENDING = "pending"
     CONFIRMED = "confirmed"
     MISMATCH = "mismatch"
@@ -42,18 +43,22 @@ class VpnExpiryState:
     observed_at: datetime | None = None
     status: ExpiryStatus = ExpiryStatus.NO_ACCESS
     last_error: str | None = None
+    updated_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.vpn_generation <= 0 or self.expiry_revision < 0:
             raise DomainValidationError("Invalid VPN generation or expiry revision")
         if (self.observed_expires_at is None) != (self.observed_at is None):
             raise DomainValidationError("An observation needs both the expiry and the read time")
-        for field in ("desired_expires_at", "observed_expires_at", "observed_at"):
+        for field in ("desired_expires_at", "observed_expires_at", "observed_at", "updated_at"):
             if (value := getattr(self, field)) is not None:
                 object.__setattr__(self, field, as_utc(value))
         if self.status == ExpiryStatus.PENDING:
             if self.desired_expires_at is None or self.expiry_revision == 0:
                 raise DomainValidationError("Pending expiry requires a target and a revision")
+        elif self.status == ExpiryStatus.RECHECK:
+            if self.desired_expires_at is None or self.desired_expires_at != self.observed_expires_at:
+                raise DomainValidationError("Recheck requires an earlier matching observation")
         elif self.status != _status(self.desired_expires_at, self.observed_expires_at):
             raise DomainValidationError("Expiry status disagrees with the stored dates")
 
@@ -69,19 +74,25 @@ class VpnExpiryState:
         if target == self.desired_expires_at:
             return self
         status = _status(target, self.observed_expires_at)
+        # A refund can undo the target while an earlier operation is still in flight.
+        # Only a new read, never a new target, may establish confirmation.
+        if status == ExpiryStatus.CONFIRMED:
+            status = ExpiryStatus.RECHECK
         return replace(
             self, desired_expires_at=target, status=status,
             last_error="expiry_mismatch" if status == ExpiryStatus.MISMATCH else None,
         )
 
     def schedule(self) -> VpnExpiryState:
-        if self.status not in (ExpiryStatus.UNKNOWN, ExpiryStatus.MISMATCH):
+        if self.status not in (ExpiryStatus.UNKNOWN, ExpiryStatus.RECHECK, ExpiryStatus.MISMATCH):
             raise InvalidStateTransition("No new expiry correction is needed")
         return replace(self, expiry_revision=self.expiry_revision + 1, status=ExpiryStatus.PENDING)
 
     def observed(self, expires_at: datetime, at: datetime) -> VpnExpiryState:
         """Only a successful read can move the observation watermark."""
         at = as_utc(at)
+        if self.updated_at is not None and at < self.updated_at:
+            return self
         if self.observed_at is not None and at <= self.observed_at:
             return self
         status = _status(self.desired_expires_at, expires_at)
@@ -136,5 +147,5 @@ class VpnExpiryTask:
         return (
             self.status == ExpiryTaskStatus.IN_PROGRESS
             and self.lease_token == token
-            and self.lease_expires_at is not None and self.lease_expires_at > now
+            and self.lease_expires_at is not None and self.updated_at <= now < self.lease_expires_at
         )

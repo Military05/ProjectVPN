@@ -33,6 +33,9 @@ def test_target_is_not_evidence_and_failed_read_keeps_last_observation() -> None
     assert confirmed.observed(OLD, confirmed.observed_at) is confirmed
     assert confirmed.with_target(None).status == "no_access"
     assert confirmed.with_target(None).observed_expires_at == NEW
+    reverted = confirmed.with_target(OLD).schedule().with_target(NEW)
+    assert reverted.status == "recheck"
+    assert reverted.observed(NEW, NOW + timedelta(seconds=2)).status == "confirmed"
 
 
 def test_observation_is_bound_to_profile_endpoint_generation_and_revision() -> None:

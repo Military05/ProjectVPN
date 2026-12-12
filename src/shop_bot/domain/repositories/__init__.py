@@ -6,6 +6,7 @@ from shop_bot.domain.repositories.interfaces import (
     SubscriptionRepository,
     UnitOfWork,
     UserRepository,
+    VpnExpiryRepository,
     VpnRepository,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "SubscriptionRepository",
     "UnitOfWork",
     "UserRepository",
+    "VpnExpiryRepository",
     "VpnRepository",
 ]

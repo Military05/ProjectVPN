@@ -244,6 +244,7 @@ def vpn_expiry_state_from_row(row: Mapping[str, Any]) -> VpnExpiryState:
         observed_expires_at=row["observed_expires_at"],
         observed_at=row["observed_at"],
         status=ExpiryStatus(row["status"]),
+        updated_at=row["updated_at"],
         last_error=row["last_error"],
     )
 

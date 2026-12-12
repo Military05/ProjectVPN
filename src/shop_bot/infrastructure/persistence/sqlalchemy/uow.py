@@ -13,6 +13,7 @@ from shop_bot.infrastructure.persistence.repositories import (
     ServerRepository,
     SubscriptionRepository,
     UserRepository,
+    VpnExpiryRepository,
     VpnRepository,
 )
 
@@ -29,6 +30,7 @@ class SqlAlchemyUnitOfWork:
         self.payments: PaymentRepository
         self.servers: ServerRepository
         self.vpn: VpnRepository
+        self.expiry: VpnExpiryRepository
         self.admin: AdminRepository
         self.nodes: NodeRepository
         self.audit: AuditRepository
@@ -42,6 +44,7 @@ class SqlAlchemyUnitOfWork:
         self.payments = PaymentRepository(self.connection)
         self.servers = ServerRepository(self.connection)
         self.vpn = VpnRepository(self.connection)
+        self.expiry = VpnExpiryRepository(self.connection)
         self.admin = AdminRepository(self.connection)
         self.nodes = NodeRepository(self.connection)
         self.audit = AuditRepository(self.connection)

@@ -53,6 +53,7 @@ class ProvisionState:
             "encryption": None,
         }
         self.configs: list[VpnConfiguration] = []
+        self.refreshes: list[tuple[int, datetime]] = []
         self.node_tasks: dict[str, NodeTask] = {}
         self.panel_tasks: dict[int, PanelProvisionTask] = {}
         self.audit_events: list[dict[str, Any]] = []
@@ -205,12 +206,22 @@ class ProvisionAudit:
         return len(self.state.audit_events)
 
 
+class ProvisionExpiry:
+    def __init__(self, state: ProvisionState) -> None:
+        self.state = state
+
+    async def refresh(self, vpn_configuration_id: int, *, now: datetime) -> None:
+        assert self.state.lock.locked()
+        self.state.refreshes.append((vpn_configuration_id, now))
+
+
 class ProvisionUow:
     def __init__(self, state: ProvisionState) -> None:
         self.state = state
         self.has_subscription_lock = False
         self.subscriptions = ProvisionSubscriptions(state, self)
         self.vpn = ProvisionVpnRepo(state)
+        self.expiry = ProvisionExpiry(state)
         self.nodes = ProvisionNodes(state)
         self.servers = ProvisionServers(state)
         self.audit = ProvisionAudit(state)
@@ -312,6 +323,7 @@ async def test_concurrent_provisioning_serializes_subscription_and_creates_one_c
     first_result, second_result = await asyncio.gather(first, second)
 
     assert state.get_for_update == [True, True]
+    assert state.refreshes == [(1, NOW), (1, NOW)]
     assert len(state.configs) == 1
     assert state.configs[0].status is VpnConfigurationStatus.PROVISIONING
     assert first_result["vpn_configuration_id"] == second_result["vpn_configuration_id"] == 1
@@ -388,6 +400,7 @@ async def test_succeeded_provision_operation_recovers_locally_without_remote_rep
     second = await use_case.execute(subscription_id=1)
 
     assert first == second == {"status": "active", "vpn_configuration_id": 1}
+    assert state.refreshes == [(1, NOW), (1, NOW)]
     assert configuration.status is VpnConfigurationStatus.ACTIVE
     assert configuration.remote_client_ref == (
         "remote-client-1" if node_id is not None else None

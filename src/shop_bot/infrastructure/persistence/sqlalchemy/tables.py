@@ -1108,3 +1108,72 @@ payment_duty_alerts = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 Index("idx_payment_duty_alerts_created", payment_duty_alerts.c.created_at)
+
+
+capacity_reservations = Table(
+    "capacity_reservations",
+    metadata,
+    Column("reservation_id", BigInteger, Identity(always=True), primary_key=True),
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT"), nullable=False),
+    Column("node_id", BigInteger, ForeignKey("nodes.node_id", ondelete="RESTRICT")),
+    Column("server_endpoint_id", BigInteger, ForeignKey("server_endpoints.server_endpoint_id", ondelete="RESTRICT"), nullable=False),
+    Column("units", Integer, nullable=False, server_default=text("1")),
+    Column("status", Text, nullable=False, server_default=text("'held'")),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("closed_at", DateTime(timezone=True)),
+    Column("vpn_configuration_id", BigInteger, ForeignKey("vpn_configurations.vpn_configuration_id", ondelete="RESTRICT")),
+    CheckConstraint("units > 0 AND expires_at > created_at", name="valid_hold"),
+    CheckConstraint("status IN ('held','consumed','released','expired')", name="state"),
+    CheckConstraint("(status='held') = (closed_at IS NULL)", name="closed"),
+    CheckConstraint("(status='consumed') = (vpn_configuration_id IS NOT NULL)", name="consumed"),
+)
+Index("uq_capacity_held_order", capacity_reservations.c.payment_order_id, unique=True,
+      postgresql_where=text("status='held'"))
+Index("idx_capacity_held_node", capacity_reservations.c.node_id, capacity_reservations.c.expires_at,
+      postgresql_where=text("status='held'"))
+Index("idx_capacity_expiration", capacity_reservations.c.expires_at, postgresql_where=text("status='held'"))
+Index("idx_capacity_order", capacity_reservations.c.payment_order_id)
+
+
+access_fulfillments = Table(
+    "access_fulfillments",
+    metadata,
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT"), primary_key=True),
+    Column("purchase_kind", Text, nullable=False),
+    Column("requested_server_id", BigInteger, ForeignKey("servers.server_id", ondelete="RESTRICT")),
+    Column("server_endpoint_id", BigInteger, ForeignKey("server_endpoints.server_endpoint_id", ondelete="RESTRICT")),
+    Column("subscription_id", BigInteger, ForeignKey("subscriptions.subscription_id", ondelete="RESTRICT")),
+    Column("vpn_configuration_id", BigInteger, ForeignKey("vpn_configurations.vpn_configuration_id", ondelete="RESTRICT")),
+    Column("status", Text, nullable=False, server_default=text("'invoice'")),
+    Column("paid_at", DateTime(timezone=True)),
+    Column("ready_at", DateTime(timezone=True)),
+    Column("ready_source", Text),
+    Column("last_attempt_at", DateTime(timezone=True)),
+    Column("choice", Text),
+    Column("alerted_at", DateTime(timezone=True)),
+    Column("offered_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("purchase_kind IN ('first','renewal','relocation','change')", name="purchase_kind"),
+    CheckConstraint("status IN ('invoice','paid_waiting','issuing','ready','cancelled','scheduled','review','refund_requested')", name="state"),
+    CheckConstraint("choice IS NULL OR choice IN ('wait','refund')", name="choice"),
+    CheckConstraint("status IN ('invoice','cancelled') OR paid_at IS NOT NULL", name="funded"),
+    CheckConstraint("status<>'ready' OR (ready_at IS NOT NULL AND subscription_id IS NOT NULL)", name="ready"),
+)
+Index("idx_fulfillment_fifo", access_fulfillments.c.status, access_fulfillments.c.paid_at, access_fulfillments.c.payment_order_id)
+Index("idx_fulfillment_subscription", access_fulfillments.c.subscription_id, access_fulfillments.c.status)
+Index("idx_fulfillment_configuration", access_fulfillments.c.vpn_configuration_id)
+
+
+capacity_sales = Table(
+    "capacity_sales",
+    metadata,
+    Column("pool_id", BigInteger, primary_key=True, autoincrement=False),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("blocked_at", DateTime(timezone=True)),
+    Column("available_since", DateTime(timezone=True)),
+    Column("operator", Text),
+    Column("reason", Text),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("pool_id >= 0", name="pool"),
+)

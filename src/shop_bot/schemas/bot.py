@@ -28,6 +28,7 @@ class TariffResponse(BaseModel):
 
 
 class BotCreateOrderRequest(BaseModel):
+    server_id: int | None = Field(default=None, gt=0, lt=2**63)
     telegram_id: int
     tariff_id: int
     provider: str | None = None
@@ -37,6 +38,8 @@ class BotCreateOrderRequest(BaseModel):
 
 
 class BotCreateOrderResponse(BaseModel):
+    purchase_kind: str | None = None
+    reserved_until: datetime | None = None
     payment_order_id: int
     provider: str
     status: str

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
+from shop_bot.application.use_cases.capacity import Capacity
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, PaymentGatewayRegistry, UnitOfWorkFactory
@@ -31,6 +32,7 @@ class CreatePayment:
     creation_lease_seconds: int = 30
     clock: Callable[[], datetime] | None = None
     job_queue: JobQueue | None = None
+    capacity: Capacity | None = None
 
     async def execute(
         self,
@@ -41,6 +43,7 @@ class CreatePayment:
         idempotency_key: str | None = None,
         username: str | None = None,
         name_or_nick: str | None = None,
+        server_id: int | None = None,
     ) -> dict[str, Any]:
         provider_name = provider or self.default_provider
         prepared = await self._prepare_order(
@@ -50,6 +53,7 @@ class CreatePayment:
             idempotency_key=idempotency_key or uuid4().hex,
             username=username,
             name_or_nick=name_or_nick,
+            server_id=server_id,
         )
         if not prepared.owns_creation_claim:
             return self._response(prepared.order, prepared.tariff_name, prepared.attempt)
@@ -90,6 +94,9 @@ class CreatePayment:
         try:
             started = datetime.fromisoformat(attempt.payload["first_request_at"])
             elapsed = now - started
+            hold = order.metadata.get("capacity", {}).get("held_until")
+            if hold and datetime.fromisoformat(hold) <= now:
+                return False
         except (ValueError, KeyError, TypeError):
             return False
         if not timedelta(0) <= elapsed < timedelta(hours=23):
@@ -106,6 +113,7 @@ class CreatePayment:
         idempotency_key: str,
         username: str | None,
         name_or_nick: str | None,
+        server_id: int | None = None,
     ) -> PreparedPaymentOrder:
         async with self.uow_factory() as uow:
             user = await uow.users.get_entity_by_contact("telegram_id", str(telegram_id))
@@ -145,6 +153,14 @@ class CreatePayment:
 
             now = self._now()
             attempt = await uow.payments.get_latest_attempt_entity(order.id)
+            if attempt is not None and order.metadata.get("capacity", {}).get("server_id") != server_id:
+                raise ConflictError("The original order selected a different location")
+            if attempt is None:
+                if self.capacity and self.capacity.policy.enabled:
+                    await self.capacity.checkout(uow, order, server_id=server_id)
+                    now = self._now()
+                elif server_id is not None:
+                    raise ValidationError("Location selection is disabled")
             proof: dict[str, Any] = {}
             if attempt is not None:
                 if order.status != PaymentStatus.PENDING or attempt.creation_claim_is_active(now):
@@ -289,4 +305,6 @@ class CreatePayment:
             "payment_url": attempt.payment_url,
             "provider_payment_id": attempt.provider_payment_id,
             "tariff_name": tariff_name,
+            **({"purchase_kind": order.metadata["capacity"]["kind"],
+                "reserved_until": order.metadata["capacity"]["held_until"]} if "capacity" in order.metadata else {}),
         }

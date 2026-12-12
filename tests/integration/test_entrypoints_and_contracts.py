@@ -17,6 +17,7 @@ API_CONTRACT = {
     ("GET", "/bot/tariffs"),
     ("GET", "/bot/dashboard"),
     ("POST", "/bot/register"),
+    ("GET", "/bot/offers/{tariff_id}"),
     ("POST", "/bot/orders"),
     ("GET", "/bot/orders"),
     ("POST", "/bot/orders/{payment_order_id}/check"),

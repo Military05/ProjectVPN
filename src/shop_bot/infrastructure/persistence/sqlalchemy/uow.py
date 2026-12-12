@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransactio
 
 from shop_bot.infrastructure.persistence.repositories import (
     AdminRepository,
+    CapacityRepository,
     PaymentReportRepository,
     RefundRepository,
     PaymentCheckRepository,
@@ -30,6 +31,7 @@ class SqlAlchemyUnitOfWork:
         self._engine = engine
         self.connection: AsyncConnection | None = None
         self._transaction: AsyncTransaction | None = None
+        self.capacity: CapacityRepository
         self.users: UserRepository
         self.subscriptions: SubscriptionRepository
         self.payments: PaymentRepository
@@ -49,6 +51,7 @@ class SqlAlchemyUnitOfWork:
     async def __aenter__(self) -> "SqlAlchemyUnitOfWork":
         self.connection = await self._engine.connect()
         self._transaction = await self.connection.begin()
+        self.capacity = CapacityRepository(self.connection)
         self.users = UserRepository(self.connection)
         self.subscriptions = SubscriptionRepository(self.connection)
         self.payments = PaymentRepository(self.connection)

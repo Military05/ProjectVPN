@@ -24,6 +24,8 @@ from shop_bot.application.use_cases import (
     RevokeVpn,
     SyncNodeStatus,
 )
+from shop_bot.application.use_cases.capacity import Capacity
+from shop_bot.domain.services.capacity import CapacityPolicy
 from shop_bot.application.use_cases.check_order import CheckOrder
 from shop_bot.application.use_cases.finance_review import FinanceReview
 from shop_bot.application.use_cases.scan_refunds import ScanRefunds
@@ -45,6 +47,7 @@ class ApplicationServices:
     register_user: RegisterBotUser
     admin: AdminOperations
     node_admin: NodeAdministration
+    capacity: Capacity
     create_payment: CreatePayment
     ingest_webhook: IngestWebhook
     process_payment: ProcessPayment
@@ -145,7 +148,13 @@ def _build_application_services(
         max_attempts=settings.vpn_expiry_max_attempts,
         retry_seconds=settings.vpn_expiry_retry_seconds,
     )
+    capacity = Capacity(CapacityPolicy(
+        enabled=settings.capacity_reservations_enabled, direct_quota=settings.capacity_direct_quota,
+        hold_minutes=settings.capacity_hold_minutes, managed_nodes=frozenset(settings.capacity_managed_node_ids),
+        stale_seconds=settings.node_health_stale_after_seconds, reopen_seconds=settings.capacity_reopen_seconds,
+    ), uow_factory, utcnow)
     create_payment = CreatePayment(
+        capacity=capacity,
         uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue,
         default_provider=settings.payment_default_provider, return_url=str(settings.payment_return_url),
         creation_lease_seconds=settings.payment_invoice_creation_lease_seconds, clock=utcnow,
@@ -175,6 +184,7 @@ def _build_application_services(
             job_queue=job_queue,
             sync_status=sync_node_status,
         ),
+        capacity=capacity,
         create_payment=create_payment,
         refund_requests=RefundRequests(
             uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue, clock=utcnow,

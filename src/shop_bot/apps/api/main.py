@@ -19,7 +19,7 @@ from shop_bot.apps.api.routes import (
 from shop_bot.bootstrap.container import build_container
 from shop_bot.bootstrap.seed_demo import seed_demo_data
 from shop_bot.core.config import Settings, get_settings
-from shop_bot.core.exceptions import ConflictError, NotFoundError, ValidationError
+from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError, ValidationError
 from shop_bot.core.observability import instrument_fastapi
 
 
@@ -72,6 +72,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={"detail": str(exc)},
         )
+
+    @app.exception_handler(CapacityUnavailable)
+    async def capacity_error_handler(request: Request, exc: CapacityUnavailable) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"code": "capacity_unavailable", "detail": str(exc)})
 
     @app.exception_handler(ConflictError)
     async def conflict_error_handler(request: Request, exc: ConflictError) -> JSONResponse:

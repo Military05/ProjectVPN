@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 
 from shop_bot.core.config import Settings
+from shop_bot.core.exceptions import CapacityUnavailable
 from shop_bot.schemas.bot import (
     BotCreateOrderResponse, BotDashboardResponse, BotOrderHistory, BotOrderStatus, BotUserResponse, TariffResponse,
 )
@@ -43,6 +44,18 @@ class BackendApiClient:
         response.raise_for_status()
         return [TariffResponse.model_validate(item) for item in response.json()]
 
+    @property
+    def capacity_enabled(self) -> bool:
+        return self._settings.capacity_reservations_enabled
+
+    async def capacity_offer(self, telegram_id: int, tariff_id: int, server_id: int | None = None) -> dict:
+        params = {"telegram_id": telegram_id}
+        if server_id:
+            params["server_id"] = server_id
+        response = await self._client.get(f"/bot/offers/{tariff_id}", params=params)
+        response.raise_for_status()
+        return response.json()
+
     async def create_order(
         self,
         *,
@@ -52,18 +65,22 @@ class BackendApiClient:
         idempotency_key: str,
         username: str | None,
         name_or_nick: str | None,
+        server_id: int | None = None,
     ) -> BotCreateOrderResponse:
         response = await self._client.post(
             "/bot/orders",
             json={
                 "telegram_id": telegram_id,
                 "tariff_id": tariff_id,
+                **({"server_id": server_id} if server_id else {}),
                 "provider": provider,
                 "idempotency_key": idempotency_key,
                 "username": username,
                 "name_or_nick": name_or_nick,
             },
         )
+        if response.status_code == 409 and response.json().get("code") == "capacity_unavailable":
+            raise CapacityUnavailable("No seats for the selected location")
         response.raise_for_status()
         return BotCreateOrderResponse.model_validate(response.json())
 

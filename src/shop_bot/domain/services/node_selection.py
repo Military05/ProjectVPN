@@ -19,13 +19,15 @@ class NodeSelectionCandidate:
     max_clients: int | None
     selection_weight: int
     local_reserved_clients: int = 0
+    held_clients: int = 0
+    managed: bool = True
 
     @property
     def effective_clients(self) -> int:
-        return max(
-            max(self.active_clients or 0, 0),
-            max(self.local_reserved_clients, 0),
-        )
+        observed = max(self.active_clients or 0, 0)
+        assigned = max(self.local_reserved_clients, 0)
+        occupied = max(observed, assigned) if self.managed else observed + assigned
+        return occupied + max(self.held_clients, 0)
 
 
 @dataclass(frozen=True, slots=True)

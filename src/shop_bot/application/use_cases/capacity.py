@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from shop_bot.application.ports import UnitOfWorkFactory
+from shop_bot.core.exceptions import CapacityUnavailable, ConflictError
+from shop_bot.domain.entities.payment import PaymentOrder
+from shop_bot.domain.repositories.interfaces import UnitOfWork
+from shop_bot.domain.services.capacity import CapacityPolicy
+from shop_bot.domain.services.node_selection import WeightedNodeSelector
+
+Row = Mapping[str, Any]
+
+
+@dataclass(slots=True)
+class Capacity:
+    policy: CapacityPolicy
+    uow_factory: UnitOfWorkFactory
+    clock: Callable[[], datetime]
+    selector: WeightedNodeSelector = field(default_factory=WeightedNodeSelector)
+
+    async def stock(self, uow: UnitOfWork, *, server_id: int = 0, order_id: int = 0) -> tuple[datetime, list[Row]]:
+        rows = await uow.capacity.inventory(self.clock(), server_id=server_id)
+        keys = tuple(sorted({r["pool_id"] for r in rows}))
+        await uow.capacity.lock_pools(keys)
+        # Re-read after the lock, not from the pre-lock snapshot. New pools wait for the next pass.
+        now = self.clock()
+        latest = await uow.capacity.inventory(now, server_id=server_id, exclude_order=order_id)
+        return now, [r for r in latest if r["pool_id"] in keys]
+
+    async def select(
+        self, uow: UnitOfWork, *, server_id: int, order_id: int, paid: bool,
+    ) -> tuple[datetime, Row | None]:
+        now, rows = await self.stock(uow, server_id=server_id, order_id=order_id)
+        preferred = await uow.capacity.held(order_id, now) if order_id else None
+        options = {}
+        candidates = []
+        blocked: dict[int, bool] = {}
+        for row in rows:
+            candidate, state = self.policy.evaluate(row, now, paid=paid)
+            if state != "open":
+                continue
+            if (preferred and preferred["server_endpoint_id"] == candidate.endpoint_id
+                    and preferred["node_id"] == row["node_id"]):
+                return now, row
+            location = row["server_id"]
+            if location not in blocked:
+                blocked[location] = await uow.capacity.earlier_waiter(
+                    order_id=order_id, server_id=location, now=now,
+                )
+            if blocked[location]:
+                continue
+            candidates.append(candidate)
+            options[candidate.endpoint_id] = row
+        selected = self.selector.select(candidates, now=now, policy=self.policy.availability)
+        return now, options.get(selected.endpoint_id) if selected else None
+
+    async def offer(self, *, telegram_id: int, tariff_id: int, server_id: int | None = None) -> dict[str, Any]:
+        async with self.uow_factory() as uow:
+            owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+            active = await uow.subscriptions.get_active_entity_for_user(owner["user_id"]) if owner else None
+            profile = await uow.vpn.get_active_entity_for_subscription(active.id) if active and active.id else None
+            location = await uow.capacity.location(profile.server_endpoint_id) if profile else None
+            rows = await uow.capacity.inventory(self.clock())
+            options = {}
+            now = self.clock()
+            for row in rows:
+                place = row["server_id"]
+                _, state = self.policy.evaluate(row, now)
+                renewal = bool(profile and location == place and active and active.tariff_id == tariff_id)
+                if state != "open" and not renewal:
+                    continue
+                if not renewal and await uow.capacity.earlier_waiter(order_id=0, server_id=place, now=now):
+                    continue
+                options[place] = {"server_id": place, "name": row["server_name"], "renewal": renewal}
+            return {"enabled": self.policy.enabled, "locations": list(options.values()),
+                    "current_server_id": location, "requested_server_id": server_id}
+
+    async def checkout(self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None) -> None:
+        assert order.id is not None
+        active = await uow.subscriptions.get_active_entity_for_user(order.user_id, for_update=True)
+        profile = await uow.vpn.get_active_entity_for_subscription(active.id) if active and active.id else None
+        current = await uow.capacity.location(profile.server_endpoint_id) if profile else None
+        kind = "first"
+        if active and active.tariff_id != order.tariff_id:
+            kind = "change"
+        elif profile:
+            kind = "relocation" if server_id and server_id != current else "renewal"
+        if kind in {"relocation", "change"}:
+            raise ConflictError("A scheduled switch must be confirmed before checkout")
+        now = self.clock()
+        expires = None
+        if kind == "renewal" and profile:
+            endpoint_id = profile.server_endpoint_id
+        else:
+            now, row = await self.select(uow, server_id=server_id or 0, order_id=order.id, paid=False)
+            if not row:
+                raise CapacityUnavailable("No seats for the selected location")
+            endpoint_id = row["server_endpoint_id"]
+            expires = now + timedelta(minutes=self.policy.hold_minutes)
+            await uow.capacity.reserve(order.id, row, now=now, until=expires)
+        await uow.capacity.create(
+            order.id, purchase_kind=kind, requested_server_id=server_id, server_endpoint_id=endpoint_id,
+            updated_at=now,
+        )
+        order.metadata = {
+            **order.metadata, "capacity": {"kind": kind, "server_id": server_id,
+                                          "held_until": expires.isoformat() if expires else None},
+        }
+        await uow.payments.save_order_entity(order)

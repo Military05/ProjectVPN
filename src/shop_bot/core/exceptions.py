@@ -10,6 +10,10 @@ class ConflictError(ShopBotError):
     """Requested state transition conflicts with existing data."""
 
 
+class CapacityUnavailable(ConflictError):
+    """No slot can be reserved. No invoice request was sent."""
+
+
 class ValidationError(ShopBotError):
     """Business validation error."""
 

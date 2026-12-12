@@ -11,7 +11,9 @@ from urllib.parse import urlparse
 import httpx
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from shop_bot.core.exceptions import CapacityUnavailable
 
 from shop_bot.apps.bot.clients.backend_api import BackendApiClient
 from shop_bot.apps.bot.keyboards import (
@@ -203,6 +205,7 @@ class TelegramBotController:
         router.callback_query.register(self.back_callback, F.data.startswith("ui2:b:"))
         router.callback_query.register(self.retry_context_callback, F.data.startswith("ui2:retry:"))
         router.callback_query.register(self.select_tariff_callback, F.data.startswith("ui2:o:"))
+        router.callback_query.register(self.location_callback, F.data.startswith("ui2:loc:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
@@ -331,7 +334,50 @@ class TelegramBotController:
             ttl_seconds=self._dedup_ttl_seconds,
         ):
             return
+        if getattr(self._backend, "capacity_enabled", False) is True:
+            target = await self._presenter.render_callback(callback, "Проверяю свободные места…")
+            if target:
+                await self._show_locations(target, callback.from_user.id, tariff_id, intent_id)
+            return
         await self._create_order(callback, tariff_id=tariff_id, intent_id=intent_id)
+
+    async def _show_locations(
+        self, target: Message, telegram_id: int, tariff_id: int, intent_id: str, *, lost: bool = False,
+    ) -> None:
+        try:
+            offer = await self._backend.capacity_offer(telegram_id, tariff_id)
+            if not offer["enabled"]:
+                raise RuntimeError("Location selection unavailable")
+        except Exception:
+            await self._presenter.replace_message(
+                target, "Не удалось уточнить наличие мест. Обновите список тарифов.",
+                reply_markup=tariff_refresh_keyboard(),
+            )
+            return
+        buttons = []
+        for item in offer["locations"][:50]:
+            prefix = "Продлить · " if item["renewal"] else ""
+            buttons.append([InlineKeyboardButton(
+                text=prefix + item["name"][:48], callback_data=f"ui2:loc:{tariff_id}:{item['server_id']}:{intent_id}",
+            )])
+        message = "Выберите локацию. Место закрепится за вами при создании счёта."
+        if lost:
+            message = "Это место уже заняли. Счёт не выставлен. Выберите другую локацию."
+        if not buttons:
+            message = "Сейчас нет свободных мест. Счёт не выставлен."
+        buttons.append([InlineKeyboardButton(text="К тарифам", callback_data="ui2:t")])
+        await self._presenter.replace_message(target, message, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+    async def location_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        parts = (callback.data or "").split(":")
+        if len(parts) != 5 or not parts[3].isdigit() or not 0 < int(parts[3]) < 2**63:
+            return await self._render_stale_callback(callback)
+        parsed = _parse_order_callback(f"ui2:o:{parts[2]}:{parts[4]}", prefix="ui2:o:")
+        if not parsed:
+            return await self._render_stale_callback(callback)
+        await self._create_order(callback, tariff_id=parsed[0], intent_id=parsed[1], server_id=int(parts[3]))
 
     async def retry_order_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
@@ -558,6 +604,7 @@ class TelegramBotController:
         *,
         tariff_id: int,
         intent_id: str,
+        server_id: int | None = None,
     ) -> None:
         target = await self._presenter.render_callback(
             callback,
@@ -572,9 +619,13 @@ class TelegramBotController:
                 telegram_id=callback.from_user.id,
                 tariff_id=tariff_id,
                 intent_id=intent_id,
+                server_id=server_id,
                 username=callback.from_user.username,
                 name_or_nick=_display_name(callback),
             )
+        except CapacityUnavailable:
+            await self._show_locations(target, callback.from_user.id, tariff_id, intent_id, lost=True)
+            return
         except TariffUnavailableError:
             await self._presenter.replace_message(
                 target,
@@ -587,7 +638,10 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 ORDER_ERROR_TEXT,
-                reply_markup=order_error_keyboard(tariff_id, intent_id),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Проверить заказ", callback_data="ui2:orders")],
+                    [InlineKeyboardButton(text="Повторить запрос", callback_data=f"ui2:loc:{tariff_id}:{server_id}:{intent_id}")],
+                ]) if server_id else order_error_keyboard(tariff_id, intent_id),
             )
             return
 
@@ -817,11 +871,14 @@ def _tariffs_text(tariffs: list[TariffResponse]) -> str:
 
 
 def _payment_ready_text(order: BotCreateOrderResponse) -> str:
+    hold = ""
+    if order.reserved_until:
+        hold = f"Место забронировано до {order.reserved_until.astimezone(UTC):%d.%m %H:%M} UTC.\n\n"
     return (
         f"<b>Заказ #{order.payment_order_id}</b>\n\n"
         f"Тариф: {escape(order.tariff_name)}\n"
         f"К оплате: <b>{escape(_format_price(order.amount_minor, order.currency))}</b>\n\n"
-        "1. Откройте страницу оплаты.\n"
+        f"{hold}1. Откройте страницу оплаты.\n"
         "2. Вернитесь в бот и нажмите «Проверить оплату»."
     )
 

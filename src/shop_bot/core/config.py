@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     node_task_retry_base_seconds: int = 15
     node_task_lease_seconds: int = 60
     payment_invoice_creation_lease_seconds: int = 30
+    capacity_reservations_enabled: bool = False
+    capacity_hold_minutes: int = Field(default=15, ge=1, le=120)
+    capacity_direct_quota: int = Field(default=0, ge=0, le=1000000)
+    capacity_managed_node_ids: list[int] = Field(default_factory=list)
+    capacity_reopen_seconds: int = Field(default=60, ge=1, le=3600)
     payment_reconciliation_enabled: bool = False
     payment_invoice_replay_enabled: bool = False
     payment_refund_scan_enabled: bool = False

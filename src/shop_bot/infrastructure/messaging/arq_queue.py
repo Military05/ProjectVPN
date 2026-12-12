@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from redis.exceptions import RedisError
+
+from shop_bot.application.delivery import QueueUnavailable
 from shop_bot.application.job_names import JobName
 
 
@@ -18,6 +21,9 @@ class ArqJobQueue:
 
     async def enqueue(self, job_name: JobName | str, *args: Any) -> None:
         if self._arq_redis is None:
-            return
+            raise QueueUnavailable("ARQ pool is not configured")
         semantic_name = job_name.value if isinstance(job_name, JobName) else job_name
-        await self._arq_redis.enqueue_job(semantic_name, *args, _queue_name=self._queue_name)
+        try:
+            await self._arq_redis.enqueue_job(semantic_name, *args, _queue_name=self._queue_name)
+        except RedisError as exc:
+            raise QueueUnavailable("Redis delivery failed") from exc

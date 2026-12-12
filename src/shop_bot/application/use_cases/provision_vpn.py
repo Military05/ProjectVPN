@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Callable
 from uuid import uuid4
 
+from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.revoke_reason import VpnRevokeReason
@@ -61,8 +62,8 @@ class ProvisionVpn:
     async def execute(self, *, subscription_id: int) -> dict[str, str | int]:
         plan = await self._prepare_plan(subscription_id)
         if isinstance(plan, ProvisionCleanupPlan):
-            await self.job_queue.enqueue(
-                JobName.REVOKE_VPN_CONFIGURATION,
+            await notify_committed(
+                self.job_queue, JobName.REVOKE_VPN_CONFIGURATION,
                 plan.vpn_configuration_id,
                 VpnRevokeReason.REPLACEMENT_CLEANUP.value,
             )
@@ -79,7 +80,7 @@ class ProvisionVpn:
             return plan
         if plan.node_task_id is not None:
             if plan.should_enqueue:
-                await self.job_queue.enqueue(JobName.DISPATCH_NODE_TASK, plan.node_task_id)
+                await notify_committed(self.job_queue, JobName.DISPATCH_NODE_TASK, plan.node_task_id)
             return {
                 "status": "queued",
                 "vpn_configuration_id": plan.vpn_configuration_id,
@@ -87,7 +88,7 @@ class ProvisionVpn:
             }
         if plan.panel_task_id is not None:
             if plan.should_enqueue:
-                await self.job_queue.enqueue(JobName.DISPATCH_PANEL_PROVISION_TASK, plan.panel_task_id)
+                await notify_committed(self.job_queue, JobName.DISPATCH_PANEL_PROVISION_TASK, plan.panel_task_id)
             return {
                 "status": "queued",
                 "vpn_configuration_id": plan.vpn_configuration_id,

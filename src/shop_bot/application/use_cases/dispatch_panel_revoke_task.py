@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 from uuid import UUID, uuid4
 
+from shop_bot.application.delivery import recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, PanelGateway, UnitOfWorkFactory
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
@@ -43,14 +44,7 @@ class DispatchPanelRevokeTask:
     async def dispatch_due(self, *, limit: int = 100) -> dict[str, int]:
         async with self.uow_factory() as uow:
             task_ids = await uow.vpn.list_due_panel_revoke_task_ids(self.clock(), limit=limit)
-        queued = 0
-        for task_id in task_ids:
-            try:
-                await self.job_queue.enqueue(JobName.DISPATCH_PANEL_REVOKE_TASK, task_id)
-            except Exception:
-                continue
-            queued += 1
-        return {"queued": queued}
+        return await recover_batch(self.job_queue, JobName.DISPATCH_PANEL_REVOKE_TASK, task_ids)
 
     async def recover_stale(self, *, limit: int = 100) -> dict[str, int]:
         now = self.clock()
@@ -62,14 +56,8 @@ class DispatchPanelRevokeTask:
                 await uow.vpn.save_panel_revoke_task_entity(task)
                 if task.id is not None:
                     recovered_ids.append(task.id)
-        queued = 0
-        for task_id in recovered_ids:
-            try:
-                await self.job_queue.enqueue(JobName.DISPATCH_PANEL_REVOKE_TASK, task_id)
-            except Exception:
-                continue
-            queued += 1
-        return {"recovered": len(recovered_ids), "queued": queued}
+        counts = await recover_batch(self.job_queue, JobName.DISPATCH_PANEL_REVOKE_TASK, recovered_ids)
+        return {"recovered": len(recovered_ids), **counts}
 
     async def _prepare(self, task_id: int) -> PreparedPanelRevoke | dict[str, str | int]:
         now = self.clock()

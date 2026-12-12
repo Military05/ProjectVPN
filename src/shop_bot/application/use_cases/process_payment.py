@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from dataclasses import dataclass
 from datetime import datetime
@@ -71,9 +72,9 @@ class ProcessPayment:
                     result = {"status": "processed", "subscription_id": None}
 
         if provision_subscription_id is not None:
-            await self.job_queue.enqueue(JobName.PROVISION_SUBSCRIPTION, provision_subscription_id)
+            await notify_committed(self.job_queue, JobName.PROVISION_SUBSCRIPTION, provision_subscription_id)
         if revoke_vpn_configuration_id is not None:
-            await self.job_queue.enqueue(JobName.REVOKE_VPN_CONFIGURATION, revoke_vpn_configuration_id, "expiration")
+            await notify_committed(self.job_queue, JobName.REVOKE_VPN_CONFIGURATION, revoke_vpn_configuration_id, "expiration")
         return result
 
     async def _process_refund(

@@ -432,3 +432,14 @@ async def test_offline_node_defers_revoke_cleanup_without_attempt() -> None:
     assert repo.task.status is NodeTaskStatus.PENDING
     assert repo.task.attempts == 0
     assert repo.attempts == {}
+
+
+@pytest.mark.asyncio
+async def test_due_queue_failure_does_not_consume_node_attempt() -> None:
+    task = pending_task()
+    queue = FakeQueue(fail_dispatch=True)
+    case, _, _, _ = use_case(task, MutableClock(START), queue)
+    assert await case.dispatch_due() == {"status": "queued", "task_count": 0, "enqueue_failures": 1}
+    assert task.status is NodeTaskStatus.PENDING and task.attempts == 0
+    queue.fail_dispatch = False
+    assert await case.dispatch_due() == {"status": "queued", "task_count": 1}

@@ -85,3 +85,24 @@ async def test_arq_queue_serializes_job_enum_to_semantic_value() -> None:
     queue = ArqJobQueue(redis, queue_name="shopbot")
     await queue.enqueue(JobName.PROCESS_PAYMENT_EVENT, 123)
     assert redis.calls == [("process_payment_event", (123,), "shopbot")]
+
+
+@pytest.mark.asyncio
+async def test_redis_failure_is_deferred_only_for_committed_intent() -> None:
+    from unittest.mock import AsyncMock
+
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from shop_bot.application.delivery import QueueUnavailable, notify_committed
+
+    redis = AsyncMock()
+    redis.enqueue_job.side_effect = RedisConnectionError("offline")
+    queue = ArqJobQueue(redis, queue_name="offline")
+    with pytest.raises(QueueUnavailable):
+        await queue.enqueue(JobName.PROCESS_PAYMENT_EVENT, 7)
+    await notify_committed(queue, JobName.PROCESS_PAYMENT_EVENT, 7)
+    redis.enqueue_job.side_effect = TypeError("invalid signature")
+    with pytest.raises(TypeError):
+        await notify_committed(queue, JobName.PROCESS_PAYMENT_EVENT, 7)
+    with pytest.raises(QueueUnavailable):
+        await ArqJobQueue(None, queue_name="empty").enqueue(JobName.PROCESS_PAYMENT_EVENT, 7)

@@ -559,3 +559,24 @@ async def test_revoke_rechecks_subscription_after_lock() -> None:
     assert state.config.status is VpnConfigurationStatus.ACTIVE
     assert state.saved_configs == 0
     assert not state.node_tasks and not queue.jobs
+
+
+@pytest.mark.asyncio
+async def test_admin_revoke_commits_intent_before_queue_outage() -> None:
+    state = State(node_id=None)
+
+    class OfflineQueue(Queue):
+        async def enqueue(self, job_name, *args):
+            assert state.config.status is VpnConfigurationStatus.REVOKING
+            assert len(state.panel_tasks) == 1
+            raise ConnectionError("temporary")
+
+    queue = OfflineQueue()
+    operations = AdminOperations(
+        uow_factory=lambda: Uow(state), job_queue=queue, reconcile_subscriptions=None,
+        clock=lambda: NOW, revoke_vpn=revoke_case(state, queue),
+    )
+    for _ in range(2):
+        assert await operations.queue_revoke(7) == {"vpn_configuration_id": 7, "status": "queued"}
+    assert len(state.panel_tasks) == 1
+    assert state.panel_tasks[0].attempts == 0

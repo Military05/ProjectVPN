@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,7 +10,8 @@ from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.revoke_reason import VpnRevokeReason
 from shop_bot.application.use_cases.sync_subscriptions import ReconcileSubscriptions
 from shop_bot.application.use_cases.activate_subscription import ActivateSubscription
-from shop_bot.core.exceptions import NotFoundError
+from shop_bot.application.use_cases.revoke_vpn import RevokeVpn
+from shop_bot.core.exceptions import ConflictError, NotFoundError
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
 
 
@@ -20,6 +22,7 @@ class AdminOperations:
     reconcile_subscriptions: ReconcileSubscriptions
     clock: Callable[[], datetime]
     activate_subscription: ActivateSubscription | None = None
+    revoke_vpn: RevokeVpn | None = None
 
     async def list_tariffs(self) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
@@ -103,7 +106,7 @@ class AdminOperations:
                 aggregate_id=int(order.id),
                 payload={"payment_order_id": int(order.id), "subscription_id": subscription_id},
             )
-        await self.job_queue.enqueue(JobName.PROVISION_SUBSCRIPTION, subscription_id)
+        await notify_committed(self.job_queue, JobName.PROVISION_SUBSCRIPTION, subscription_id)
         return {"payment_order_id": payment_order_id, "subscription_id": subscription_id, "status": "paid"}
 
     async def queue_provisioning(self, subscription_id: int) -> dict[str, int | str]:
@@ -111,11 +114,19 @@ class AdminOperations:
         return {"subscription_id": subscription_id, "status": "queued"}
 
     async def queue_revoke(self, vpn_configuration_id: int) -> dict[str, int | str]:
-        await self.job_queue.enqueue(
-            JobName.REVOKE_VPN_CONFIGURATION,
-            vpn_configuration_id,
-            VpnRevokeReason.FORCE.value,
-        )
+        if self.revoke_vpn is None:
+            # Compatibility for callers constructing the old command facade.
+            await self.job_queue.enqueue(JobName.REVOKE_VPN_CONFIGURATION, vpn_configuration_id, VpnRevokeReason.FORCE.value)
+        else:
+            # A manual force request cannot be reconstructed from period expiry.
+            # Persist the generation-specific task before contacting the broker.
+            result = await self.revoke_vpn.execute(
+                vpn_configuration_id=vpn_configuration_id, reason=VpnRevokeReason.FORCE,
+            )
+            if result["status"] == "missing":
+                raise NotFoundError("VPN configuration not found")
+            if result["status"] == "stale_attempt":
+                raise ConflictError("VPN configuration changed during revoke")
         return {"vpn_configuration_id": vpn_configuration_id, "status": "queued"}
 
     async def reconcile(self) -> dict[str, int | str]:

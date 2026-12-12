@@ -54,3 +54,19 @@ async def test_stale_publish_outbox_job_is_database_free_deprecated_noop() -> No
     assert await publish_outbox_events(PoisonContainer()) == {
         "status": "deprecated_noop"
     }
+
+
+@pytest.mark.asyncio
+async def test_recovery_continues_after_failure_and_retries_durable_id() -> None:
+    class FlakyQueue(Queue):
+        async def enqueue(self, name, *args):
+            if args == (11,) and not self.jobs:
+                raise ConnectionError("temporary")
+            await super().enqueue(name, *args)
+
+    queue = FlakyQueue()
+    container = SimpleNamespace(uow=RecoveryUow, job_queue=queue)
+    assert await recover_payment_events(container) == {"enqueued": 1, "enqueue_failures": 1}
+    assert queue.jobs == [(JobName.PROCESS_PAYMENT_EVENT, (12,))]
+    assert await recover_payment_events(container) == {"enqueued": 2}
+    assert queue.jobs[1] == (JobName.PROCESS_PAYMENT_EVENT, (11,))

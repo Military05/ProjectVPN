@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.delivery import notify_committed, recover_batch
 from shop_bot.application.job_names import JobName
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -55,16 +56,15 @@ class DispatchNodeTask:
             completed_at=self.clock(),
         )
         if finalization.follow_up_task_id is not None:
-            await self.job_queue.enqueue(JobName.DISPATCH_NODE_TASK, finalization.follow_up_task_id)
+            await notify_committed(self.job_queue, JobName.DISPATCH_NODE_TASK, finalization.follow_up_task_id)
         return {"status": finalization.status, "node_task_id": node_task_id}
 
     async def dispatch_due(self, *, limit: int = 100) -> dict[str, Any]:
         now = self.clock()
         async with self.uow_factory() as uow:
             task_ids = await uow.nodes.list_due_tasks(now, limit=limit)
-        for task_id in task_ids:
-            await self.job_queue.enqueue(JobName.DISPATCH_NODE_TASK, task_id)
-        return {"status": "queued", "task_count": len(task_ids)}
+        counts = await recover_batch(self.job_queue, JobName.DISPATCH_NODE_TASK, task_ids, count_key="task_count")
+        return {"status": "queued", **counts}
 
     async def recover_stale(self, *, limit: int = 100) -> dict[str, Any]:
         now = self.clock()
@@ -96,19 +96,13 @@ class DispatchNodeTask:
                 elif task.status is NodeTaskStatus.PENDING:
                     requeue_ids.append(task.id)
 
-        enqueue_failures = 0
-        for task_id in requeue_ids:
-            try:
-                await self.job_queue.enqueue(JobName.DISPATCH_NODE_TASK, task_id)
-            except Exception:
-                # Recovery is already durable. The existing due-task cron is the fallback wakeup.
-                enqueue_failures += 1
+        counts = await recover_batch(self.job_queue, JobName.DISPATCH_NODE_TASK, requeue_ids, count_key="requeued")
         return {
             "status": "recovered",
             "recovered": recovered,
-            "requeued": len(requeue_ids),
+            "requeued": counts["requeued"],
             "failed": failed,
-            "enqueue_failures": enqueue_failures,
+            "enqueue_failures": counts.get("enqueue_failures", 0),
         }
 
     async def _prepare(

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Callable
 from uuid import uuid4
 
+from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.revoke_reason import VpnRevokeReason
@@ -65,7 +66,7 @@ class RevokeVpn:
             return plan
         if plan.node_task_id is not None:
             if plan.should_enqueue:
-                await self.job_queue.enqueue(JobName.DISPATCH_NODE_TASK, plan.node_task_id)
+                await notify_committed(self.job_queue, JobName.DISPATCH_NODE_TASK, plan.node_task_id)
             return {
                 "status": "queued",
                 "vpn_configuration_id": vpn_configuration_id,
@@ -73,7 +74,7 @@ class RevokeVpn:
             }
         if plan.panel_task_id is not None:
             if plan.should_enqueue:
-                await self.job_queue.enqueue(JobName.DISPATCH_PANEL_REVOKE_TASK, plan.panel_task_id)
+                await notify_committed(self.job_queue, JobName.DISPATCH_PANEL_REVOKE_TASK, plan.panel_task_id)
             return {
                 "status": "queued",
                 "vpn_configuration_id": vpn_configuration_id,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 import json
 from collections.abc import Callable, Mapping
@@ -75,7 +76,7 @@ class IngestWebhook:
             )
 
         event_id = int(payment_event["payment_event_id"])
-        await self.job_queue.enqueue(JobName.PROCESS_PAYMENT_EVENT, event_id)
+        await notify_committed(self.job_queue, JobName.PROCESS_PAYMENT_EVENT, event_id)
         return {
             "duplicate": not inserted,
             "event_key": normalized.event_key,

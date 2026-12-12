@@ -19,9 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from shop_bot.application.commands.recover_payment_events import recover_payment_events
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.activate_subscription import ActivateSubscription
+from shop_bot.application.use_cases.admin_operations import AdminOperations
 from shop_bot.application.use_cases.dispatch_panel_provision_task import DispatchPanelProvisionTask
+from shop_bot.application.use_cases.dispatch_panel_revoke_task import DispatchPanelRevokeTask
 from shop_bot.application.use_cases.process_payment import ProcessPayment
 from shop_bot.application.use_cases.provision_vpn import ProvisionVpn
+from shop_bot.application.use_cases.revoke_vpn import RevokeVpn
 from shop_bot.application.use_cases.sync_nodes import SyncNodeStatus
 from shop_bot.application.use_cases.sync_subscriptions import ReconcileSubscriptions
 from shop_bot.domain.node_health import NodeHealthSnapshot
@@ -313,8 +316,9 @@ async def test_lost_redis_delivery_recovers_from_postgresql(engine: AsyncEngine)
         await redis.aclose()
 
 
+@pytest.mark.parametrize("outage", [False, True], ids=["lost-hint", "queue-offline"])
 async def test_recover_paid_order_without_profile_exactly_once(
-    engine: AsyncEngine, checkout_factory, test_clock, delayed_reply,
+    engine: AsyncEngine, checkout_factory, test_clock, delayed_reply, outage: bool,
 ) -> None:
     """A committed payment can outlive a lost provisioning job (B01-F01)."""
     event_id = (await checkout_factory())["payment_event_id"]
@@ -330,11 +334,13 @@ async def test_recover_paid_order_without_profile_exactly_once(
 
     queue = AsyncMock()
     payment = ProcessPayment(uow, ActivateSubscription(SubscriptionPolicy()), queue, clock)
+    if outage:
+        queue.enqueue.side_effect = ConnectionError("queue offline after commit")
     paid = await payment.execute(payment_event_id=event_id)
     sub_id = paid["subscription_id"]
     queue.enqueue.assert_awaited_once_with(JobName.PROVISION_SUBSCRIPTION, sub_id)
     # Discard this first delivery. Another copy of the financial event must be a no-op.
-    queue.reset_mock()
+    queue.reset_mock(side_effect=True)
     clock.advance(minutes=10)
     assert await payment.execute(payment_event_id=event_id) == {"status": "processed"}
     queue.enqueue.assert_not_awaited()
@@ -348,12 +354,20 @@ async def test_recover_paid_order_without_profile_exactly_once(
         node_inbound_id="1", node_task_max_attempts=5, panel_task_max_attempts=5,
         xui_inbound_id=1, clock=clock,
     )
+    if outage:
+        queue.enqueue.side_effect = TimeoutError("delivery unknown")
     plan = await provision.execute(subscription_id=sub_id)
     task_id = plan["panel_task_id"]
     queue.enqueue.assert_awaited_once_with(JobName.DISPATCH_PANEL_PROVISION_TASK, task_id)
     gateway = AsyncMock()
     gateway.provision.side_effect = delayed_reply.send
     dispatch = DispatchPanelProvisionTask(uow, gateway, queue, retry_base_seconds=15, lease_seconds=60, clock=clock)
+    assert await dispatch.dispatch_due() == (
+        {"queued": 0, "enqueue_failures": 1} if outage else {"queued": 1}
+    )
+    queue.reset_mock(side_effect=True)
+    assert await dispatch.dispatch_due() == {"queued": 1}
+    queue.enqueue.assert_awaited_once_with(JobName.DISPATCH_PANEL_PROVISION_TASK, task_id)
     async with asyncio.timeout(5), asyncio.TaskGroup() as group:
         first = group.create_task(dispatch.execute(panel_task_id=task_id))
         await delayed_reply.started.wait()
@@ -376,6 +390,42 @@ async def test_recover_paid_order_without_profile_exactly_once(
         ))).scalars().one() == 9900
         assert (await conn.execute(text("SELECT status FROM vpn_configurations"))).scalars().one() == "active"
         assert (await conn.execute(text("SELECT status, attempts FROM panel_provision_tasks"))).one() == ("succeeded", 1)
+
+
+async def test_manual_revoke_survives_queue_outage(engine: AsyncEngine, checkout_factory, test_clock) -> None:
+    def uow():
+        return SqlAlchemyUnitOfWork(engine)
+
+    queue = AsyncMock()
+    event = await checkout_factory()
+    payment = ProcessPayment(uow, ActivateSubscription(SubscriptionPolicy()), queue, test_clock)
+    sub_id = (await payment.execute(payment_event_id=event["payment_event_id"]))["subscription_id"]
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO servers (server_name, host) VALUES ('panel', 'example.invalid')"))
+        await conn.execute(text("INSERT INTO server_endpoints (server_id, protocol, port) VALUES (1, 'vless', 443)"))
+        config_id = await conn.scalar(text("""
+            INSERT INTO vpn_configurations (subscription_id, server_endpoint_id, client_uuid, display_name, status, created_at)
+            VALUES (:sub, 1, gen_random_uuid(), 'test', 'active', :created) RETURNING vpn_configuration_id
+        """), {"sub": sub_id, "created": test_clock()})
+
+    revoke = RevokeVpn(uow, queue, "1", 5, 5, 1, test_clock)
+    admin = AdminOperations(uow, queue, ReconcileSubscriptions(uow, queue, test_clock), test_clock, revoke_vpn=revoke)
+    queue.enqueue.side_effect = ConnectionError("queue down")
+    gateway = AsyncMock()
+    dispatch = DispatchPanelRevokeTask(uow, gateway, queue, 15, 60, test_clock)
+    for _ in range(2):
+        assert await admin.queue_revoke(config_id) == {"vpn_configuration_id": config_id, "status": "queued"}
+    assert await dispatch.dispatch_due() == {"queued": 0, "enqueue_failures": 1}
+    queue.reset_mock(side_effect=True)
+    assert await dispatch.dispatch_due() == {"queued": 1}
+    job, task_id = queue.enqueue.await_args.args
+    assert job is JobName.DISPATCH_PANEL_REVOKE_TASK
+    for _ in range(2):
+        assert (await dispatch.execute(panel_revoke_task_id=task_id))["status"] == "succeeded"
+    gateway.revoke.assert_awaited_once()
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("SELECT status FROM vpn_configurations"))).scalar_one() == "revoked"
+        assert (await conn.execute(text("SELECT status, attempts FROM panel_revoke_tasks"))).one() == ("succeeded", 1)
 
 
 async def test_payment_rollback_then_retry_same_event(

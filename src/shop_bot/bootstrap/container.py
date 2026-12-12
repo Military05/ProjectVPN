@@ -112,9 +112,19 @@ def _build_application_services(
         interval_seconds=settings.node_status_sync_interval_seconds,
     )
 
+    revoke_vpn = RevokeVpn(
+        uow_factory=uow_factory,
+        job_queue=job_queue,
+        node_inbound_id=settings.node_agent_inbound_id,
+        node_task_max_attempts=settings.node_task_max_attempts,
+        panel_task_max_attempts=settings.panel_task_max_attempts,
+        xui_inbound_id=settings.xui_inbound_id,
+        clock=utcnow,
+    )
     applications = ApplicationServices(
         register_user=RegisterBotUser(uow_factory),
         admin=AdminOperations(
+            revoke_vpn=revoke_vpn,
             uow_factory=uow_factory,
             job_queue=job_queue,
             reconcile_subscriptions=reconcile_subscriptions,
@@ -159,15 +169,7 @@ def _build_application_services(
             clock=utcnow,
             node_health_stale_after_seconds=settings.node_health_stale_after_seconds,
         ),
-        revoke_vpn=RevokeVpn(
-            uow_factory=uow_factory,
-            job_queue=job_queue,
-            node_inbound_id=settings.node_agent_inbound_id,
-            node_task_max_attempts=settings.node_task_max_attempts,
-            panel_task_max_attempts=settings.panel_task_max_attempts,
-            xui_inbound_id=settings.xui_inbound_id,
-            clock=utcnow,
-        ),
+        revoke_vpn=revoke_vpn,
         dispatch_node_task=DispatchNodeTask(
             uow_factory=uow_factory,
             node_gateway=node_gateway,

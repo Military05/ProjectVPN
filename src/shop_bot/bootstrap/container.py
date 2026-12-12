@@ -152,7 +152,7 @@ def _build_application_services(
         enabled=settings.capacity_reservations_enabled, direct_quota=settings.capacity_direct_quota,
         hold_minutes=settings.capacity_hold_minutes, managed_nodes=frozenset(settings.capacity_managed_node_ids),
         stale_seconds=settings.node_health_stale_after_seconds, reopen_seconds=settings.capacity_reopen_seconds,
-    ), uow_factory, utcnow)
+    ), uow_factory, utcnow, job_queue)
     create_payment = CreatePayment(
         capacity=capacity,
         uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue,
@@ -224,6 +224,7 @@ def _build_application_services(
             clock=utcnow,
         ),
         provision_vpn=ProvisionVpn(
+            capacity=capacity, expiry_policy=expiry_policy,
             uow_factory=uow_factory,
             provisioning_service=VpnProvisioningService(VlessUriBuilder()),
             job_queue=job_queue,

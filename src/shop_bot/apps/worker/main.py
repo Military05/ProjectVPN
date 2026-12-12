@@ -131,6 +131,8 @@ async def recover_stale_vpn_expiry_job(ctx: dict) -> dict:
 
 async def dispatch_node_task_job(ctx: dict, node_task_id: int) -> dict:
     response = await dispatch_node_task(ctx["container"], node_task_id=node_task_id)
+    if response.get("status") in {"revoked", "not_found_treated_as_success", "reselect"}:
+        await _wake_waiting(ctx)
     return _legacy_response(JobName.DISPATCH_NODE_TASK, response)
 
 
@@ -151,6 +153,8 @@ async def dispatch_panel_revoke_task_job(ctx: dict, panel_revoke_task_id: int) -
     response = await dispatch_panel_revoke_task(
         ctx["container"], panel_revoke_task_id=panel_revoke_task_id
     )
+    if response.get("status") == "succeeded":
+        await _wake_waiting(ctx)
     return _legacy_response(JobName.DISPATCH_PANEL_REVOKE_TASK, response)
 
 
@@ -188,6 +192,19 @@ async def publish_outbox_job(ctx: dict) -> dict:
     """Compatibility tombstone; it must never touch PostgreSQL state."""
 
     return dict(await publish_outbox_events(ctx["container"]))
+
+
+async def capacity_job(ctx: dict) -> dict:
+    return await ctx["container"].applications.capacity.run_due()
+
+
+async def _wake_waiting(ctx: dict) -> None:
+    service = getattr(ctx["container"].applications, "capacity", None)
+    if service and service.policy.enabled:
+        try:
+            await service.wake()
+        except Exception as exc:
+            logger.warning("capacity_wakeup_deferred error=%s", type(exc).__name__)
 
 
 async def review_finance_job(ctx: dict) -> dict:
@@ -258,6 +275,7 @@ class WorkerSettings:
         func(publish_outbox_job, name=LEGACY_PUBLISH_OUTBOX_JOB_NAME),
         recover_payment_events_job,
         scan_refunds_job,
+        capacity_job,
         review_finance_job,
         func(reconcile_payments_job, name=JobName.RECONCILE_PAYMENTS.value),
         retire_node_journal_records_job,
@@ -269,6 +287,7 @@ class WorkerSettings:
     max_jobs = 10
     cron_jobs = [
         cron(recover_payment_events_job, minute=set(range(60))),
+        cron(capacity_job, minute=set(range(60)), second=15, run_at_startup=True),
         cron(review_finance_job, minute=set(range(60)), second=40),
         cron(scan_refunds_job, minute=set(range(60)), second=25),
         cron(reconcile_payments_job, minute=set(range(60)), second=5, run_at_startup=True),

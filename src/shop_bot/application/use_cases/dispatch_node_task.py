@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.use_cases.fulfillment import dispatch_window, issue_paid_periods, pending_access
 from shop_bot.application.delivery import notify_committed, recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -122,6 +123,19 @@ class DispatchNodeTask:
                 return early_result
             assert task is not None
 
+            if (task.operation is NodeTaskOperation.PROVISION_CLIENT and task.vpn_configuration_id
+                    and task.subscription_id and task.vpn_generation):
+                valid, expires = await dispatch_window(
+                    uow, subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id,
+                    generation=task.vpn_generation, now=started_at,
+                )
+                if not valid:
+                    task.status = NodeTaskStatus.CANCELLED
+                    task.completed_at = task.updated_at = started_at
+                    await uow.nodes.save_task_entity(task)
+                    return {"status": "cancelled", "node_task_id": node_task_id}
+                if expires and not task.attempts:
+                    task.payload = {**task.payload, "expires_at": expires.isoformat()}
             node = await uow.nodes.get_node_operation_state(task.node_id)
             if node is None:
                 return await self._defer_unavailable_node(
@@ -190,6 +204,27 @@ class DispatchNodeTask:
         started_at: datetime,
         reason: str,
     ) -> dict[str, Any]:
+        # No request left this worker. It is safe to retry allocation on a healthy node.
+        if (task.operation is NodeTaskOperation.PROVISION_CLIENT and task.attempts == 0
+                and task.vpn_configuration_id and task.subscription_id and getattr(uow, "capacity", None)
+                and await uow.capacity.managed_profile(task.vpn_configuration_id)):
+            pending = await pending_access(uow, task.subscription_id, lock=True)
+            profile = await uow.vpn.get_entity(task.vpn_configuration_id, for_update=True)
+            if (profile and profile.generation == task.vpn_generation
+                    and profile.status is VpnConfigurationStatus.PROVISIONING):
+                task.status = NodeTaskStatus.CANCELLED
+                task.completed_at = task.updated_at = started_at
+                task.last_error = reason
+                await uow.nodes.save_task_entity(task)
+                profile.status = VpnConfigurationStatus.DISABLED
+                profile.desired_state = VpnDesiredState.REVOKED
+                await uow.vpn.save_entity(profile)
+                for row in pending:
+                    if row["vpn_configuration_id"] == task.vpn_configuration_id:
+                        await uow.capacity.amend(
+                            row["payment_order_id"], now=started_at, status="paid_waiting", vpn_configuration_id=None,
+                        )
+                return {"status": "reselect", "node_task_id": node_task_id}
         task.defer_without_attempt(
             now=started_at,
             delay_seconds=self.node_unavailable_retry_seconds,
@@ -353,9 +388,11 @@ class DispatchNodeTask:
     ) -> DispatchFinalization:
         # Task ownership is already locked by _finalize. Preserve global ordering:
         # Task -> Subscription -> VPN.
-        current_period = None
+        current_period = subscription = None
+        pending = []
         if task.subscription_id is not None:
-            await uow.subscriptions.get_entity(task.subscription_id, for_update=True)
+            subscription = await uow.subscriptions.get_entity(task.subscription_id, for_update=True)
+            pending = await pending_access(uow, task.subscription_id, lock=True)
             current_period = await uow.subscriptions.get_current_period_entity(
                 task.subscription_id, completed_at
             )
@@ -368,7 +405,13 @@ class DispatchNodeTask:
             and configuration.desired_state is VpnDesiredState.ACTIVE
             and configuration.status is VpnConfigurationStatus.PROVISIONING
         )
-        if current_operation and current_period is not None:
+        issued = False
+        if current_operation and subscription and pending:
+            issued = await issue_paid_periods(
+                uow, subscription, pending, configuration_id=task.vpn_configuration_id, now=completed_at,
+                source="node_confirmation", confirmed_at=completed_at if remote_status == "provisioned" else None,
+            )
+        if current_operation and (current_period is not None or issued):
             configuration.activate(task.remote_client_ref)
             await uow.vpn.save_entity(configuration)
             await uow.audit.append(

@@ -34,7 +34,7 @@ _RUNNING = {
     "cleanup_required", "waiting_for_node_capacity", "node_unavailable",
 }
 _STOPPED = {
-    "rejected", "ignored", "cancelled", "skipped_current_access", "no_current_access",
+    "rejected", "ignored", "cancelled", "reselect", "skipped_current_access", "no_current_access",
     "ended", "expired", "disabled",
 }
 

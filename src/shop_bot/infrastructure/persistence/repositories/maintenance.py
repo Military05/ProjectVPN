@@ -14,6 +14,7 @@ from shop_bot.domain.reconciliation import (
     ReconciliationAnomalyKind,
 )
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
+    access_fulfillments,
     maintenance_leases,
     node_tasks,
     panel_provision_tasks,
@@ -125,6 +126,11 @@ class MaintenanceRepository:
                 subscription_periods.c.expires_at > now,
             )
         )
+        delivery = exists(select(1).select_from(access_fulfillments).where(
+            access_fulfillments.c.subscription_id == subscriptions.c.subscription_id,
+            access_fulfillments.c.status.in_(("paid_waiting", "issuing")),
+            access_fulfillments.c.paid_at.is_not(None),
+        ))
         current_period = exists(remaining_period.where(subscription_periods.c.starts_at <= now))
 
         expire_subscriptions = self._anomaly_select(
@@ -133,7 +139,7 @@ class MaintenanceRepository:
             subscriptions.c.subscription_id,
         ).where(
             subscriptions.c.status == "active",
-            ~exists(remaining_period),
+            ~exists(remaining_period), ~delivery,
         )
 
         revoke_vpn = (
@@ -150,7 +156,8 @@ class MaintenanceRepository:
             )
             .where(
                 vpn_configurations.c.status.in_(_REMOTE_LIVE_VPN_STATUSES),
-                or_(subscriptions.c.status != "active", ~current_period),
+                or_(subscriptions.c.status != "active",
+                    and_(~current_period, or_(~delivery, vpn_configurations.c.status != "provisioning"))),
             )
         )
 
@@ -169,7 +176,7 @@ class MaintenanceRepository:
             .where(
                 vpn_configurations.c.status == "failed",
                 subscriptions.c.status == "active",
-                current_period,
+                or_(current_period, delivery),
             )
         )
 
@@ -261,7 +268,7 @@ class MaintenanceRepository:
                 vpn_configurations.c.status == "provisioning",
                 vpn_configurations.c.desired_state == "active",
                 subscriptions.c.status == "active",
-                current_period,
+                or_(current_period, delivery),
                 provision_needs_repair,
             )
         )

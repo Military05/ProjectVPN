@@ -595,6 +595,7 @@ class NodeRepository:
             .values(
                 status=str(task.status),
                 vpn_generation=task.vpn_generation,
+                payload=task.payload,
                 response_payload=task.response_payload,
                 remote_client_ref=task.remote_client_ref,
                 attempts=task.attempts,

@@ -7,6 +7,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from shop_bot.application.delivery import notify_committed
+from shop_bot.application.use_cases.fulfillment import pending_access
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.revoke_reason import VpnRevokeReason
@@ -103,7 +104,8 @@ class RevokeVpn:
                 if subscription is None:
                     return {"status": "missing_subscription", "vpn_configuration_id": vpn_configuration_id}
                 current_period = await uow.subscriptions.get_current_period_entity(subscription_id, now)
-                if str(subscription.status) == "active" and current_period is not None:
+                issuing = config_row.get("status") == "provisioning" and await pending_access(uow, subscription_id)
+                if str(subscription.status) == "active" and (current_period is not None or issuing):
                     return {
                         "status": "skipped_current_access",
                         "vpn_configuration_id": vpn_configuration_id,

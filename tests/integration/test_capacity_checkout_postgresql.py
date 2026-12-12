@@ -82,3 +82,86 @@ async def test_last_seat_two_addresses_one_hold_one_external_call_and_idempotent
     assert store.adapter.create_payment.await_count == 1
     assert await store.scalar("SELECT count(*) FROM payment_orders") == 1
     assert await store.scalar("SELECT count(*) FROM capacity_reservations WHERE status='held'") == 1
+
+
+async def test_late_payment_keeps_all_thirty_days_and_renewal_uses_no_second_slot(store):
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+    original = await store.buy()
+    store.clock.advance(minutes=16)
+    winner = await store.buy(102)
+    paid = await store.event(original)
+    sid = paid["subscription_id"]
+    assert (await store.apps.provision_vpn.execute(subscription_id=sid))["status"] == "waiting_for_node_capacity"
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 0
+    assert (await store.apps.reconcile_subscriptions.execute())["expired_subscriptions"] == 0
+    assert await store.scalar("SELECT status FROM subscriptions") == "active"
+    store.clock.advance(hours=6)
+    queued = await store.apps.provision_vpn.execute(subscription_id=sid)
+    assert queued["status"] == "queued"
+    assert (await store.apps.reconcile_subscriptions.execute())["vpn_to_revoke"] == 0
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 0
+    store.clock.advance(seconds=20)
+    dispatch = store.apps.dispatch_panel_provision_task
+    assert (await dispatch.execute(panel_task_id=queued["panel_task_id"]))["status"] == "succeeded"
+    await dispatch.execute(panel_task_id=queued["panel_task_id"])
+    await store.apps.provision_vpn.execute(subscription_id=sid)
+    assert await store.scalar("SELECT starts_at FROM subscription_periods") == store.clock()
+    assert await store.scalar("SELECT expires_at-starts_at = interval '30 days' FROM subscription_periods")
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 1
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1
+    renewal = await store.buy()
+    assert renewal["purchase_kind"] == "renewal" and not renewal["reserved_until"]
+    await store.event(renewal)
+    assert await store.scalar("SELECT max(expires_at)-min(starts_at) = interval '60 days' FROM subscription_periods")
+    assert await store.scalar("SELECT count(*) FROM capacity_reservations") == 2
+    waiting = await store.event(winner)
+    assert (await store.apps.provision_vpn.execute(subscription_id=waiting["subscription_id"]))["status"] == "waiting_for_node_capacity"
+    await store.event(winner, refund=True)
+    assert await store.scalar("SELECT count(*) FROM access_fulfillments WHERE status='cancelled'") == 1
+    assert (await store.apps.provision_vpn.execute(subscription_id=waiting["subscription_id"]))["status"] == "ended"
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 2
+
+
+async def test_full_refund_while_profile_is_queued_never_creates_a_client(store):
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+    checkout = await store.buy()
+    paid = await store.event(checkout)
+    queued = await store.apps.provision_vpn.execute(subscription_id=paid["subscription_id"])
+    assert await store.scalar("SELECT status FROM capacity_reservations") == "consumed"
+    await store.event(checkout, refund=True)
+    dispatch = store.apps.dispatch_panel_provision_task
+    assert (await dispatch.execute(panel_task_id=queued["panel_task_id"]))["status"] == "cancelled"
+    assert not dispatch.panel_gateway.clients
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 0
+
+
+async def test_unreachable_before_first_attempt_returns_to_queue_without_double_delivery(store):
+    async with store.uow() as uow:
+        await uow.nodes.create_node(node_key="agent", display_name="Test", api_base_url="https://agent.invalid")
+        await uow.nodes.create_credential(node_id=1, key_id="fixture", shared_secret=uuid4().hex)
+        await uow.servers.create_server_endpoint(
+            server_id=1, protocol="vless", port=443, node_id=1, local_inbound_id="1",
+        )
+        await uow.connection.execute(text("""
+            UPDATE node_status SET health_status='online', active_clients=0, max_clients=1, last_checked_at=:now
+        """), {"now": store.clock()})
+    paid = await store.event(await store.buy())
+    provision = store.apps.provision_vpn
+    dispatch = store.apps.dispatch_node_task
+    gateway = dispatch.node_gateway = AsyncMock()
+    gateway.provision_client.return_value = {"status": "provisioned", "remote_client_ref": "fixture"}
+    task = await provision.execute(subscription_id=paid["subscription_id"])
+    store.clock.advance(minutes=5)
+    assert (await dispatch.execute(node_task_id=task["node_task_id"]))["status"] == "reselect"
+    gateway.provision_client.assert_not_called()
+    assert await store.scalar("SELECT status FROM access_fulfillments") == "paid_waiting"
+    async with store.uow() as uow:
+        await uow.connection.execute(text("UPDATE node_status SET last_checked_at=:now"), {"now": store.clock()})
+    await store.apps.capacity.run_due()
+    task = await provision.execute(subscription_id=paid["subscription_id"])
+    await dispatch.execute(node_task_id=task["node_task_id"])
+    gateway.provision_client.assert_awaited_once()
+    assert await store.scalar("SELECT starts_at FROM subscription_periods") == store.clock()
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1

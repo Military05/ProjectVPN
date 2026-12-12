@@ -77,7 +77,9 @@ class PaymentRepository:
     async def get_order(self, order_id: int, *, for_update: bool = False) -> Mapping[str, Any] | None:
         query: Select[Any] = select(payment_orders).where(payment_orders.c.payment_order_id == order_id).limit(1)
         if for_update:
-            query = query.with_for_update()
+            # Settlement updates non-key fields. Allow the issuing worker's period FK check
+            # while a concurrent refund waits for the subscription lock.
+            query = query.with_for_update(key_share=True)
         result = await self.connection.execute(query)
         return result.mappings().first()
 

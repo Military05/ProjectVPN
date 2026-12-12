@@ -135,7 +135,8 @@ class CapacityRepository:
         rows = await self.connection.scalars(text("""
             SELECT subscription_id FROM access_fulfillments
              WHERE status IN ('paid_waiting','issuing') AND subscription_id IS NOT NULL
-             GROUP BY subscription_id ORDER BY min(paid_at),min(payment_order_id) LIMIT :limit
+             GROUP BY subscription_id ORDER BY min(last_attempt_at) NULLS FIRST, min(paid_at), min(payment_order_id)
+             LIMIT :limit
         """), {"limit": limit})
         return list(rows)
 
@@ -156,3 +157,16 @@ class CapacityRepository:
             insert(sales).values(pool_id=pool_id, updated_at=now, **values)
             .on_conflict_do_update(index_elements=[sales.c.pool_id], set_={"updated_at": now, **values})
         )
+
+    # Delivery checks also need to recognize a managed task after a full refund.
+    async def managed_profile(self, configuration_id: int) -> bool:
+        return bool(await self.connection.scalar(select(
+            select(work.c.payment_order_id).where(work.c.vpn_configuration_id == configuration_id).exists()
+        )))
+
+    # A feature toggle must not bypass outstanding claims on the same capacity.
+    async def has_claims(self, now: datetime) -> bool:
+        return bool(await self.connection.scalar(text("""
+            SELECT EXISTS (SELECT 1 FROM capacity_reservations WHERE status='held' AND expires_at>:now)
+                OR EXISTS (SELECT 1 FROM access_fulfillments WHERE status IN ('paid_waiting','issuing'))
+        """), {"now": now}))

@@ -61,6 +61,8 @@ class CheckOrder:
             state = "paid"
             if row["is_paid"] is False:
                 state = "disputed"
+            elif row.get("delivery") in ("paid_waiting", "refund_requested"):
+                issuance = row["delivery"]
             elif row["starts_at"] and row["starts_at"] > now:
                 issuance = "scheduled"
             elif row["expires_at"] and row["expires_at"] <= now:
@@ -83,4 +85,7 @@ class CheckOrder:
             "state": state, "issuance": issuance, "starts_at": row["starts_at"],
             "last_checked_at": row["last_checked_at"], "requested_at": row["requested_at"],
             "support_username": self.support_username,
+            "waiting_since": row.get("waiting_since") if row.get("delivery") in ("paid_waiting", "issuing") else None,
+            "offer_choice": bool(row.get("offered_at") and row.get("delivery") in ("paid_waiting", "issuing")),
+            "wait_confirmed": row.get("choice") == "wait",
         }

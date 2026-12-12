@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
-    payment_cases, payment_check_requests as requests, payment_checks as checks, payment_effects,
+    access_fulfillments, payment_cases, payment_check_requests as requests, payment_checks as checks, payment_effects,
     payment_orders, provider_transactions, subscription_periods, vpn_configurations,
 )
 
@@ -114,6 +114,7 @@ class PaymentCheckRepository:
         t = provider_transactions.c
         disputed = select(payment_cases.c.payment_case_id).where(
             payment_cases.c.payment_order_id == o.payment_order_id, payment_cases.c.status != "closed",
+            payment_cases.c.kind.not_in(("delivery_delay", "delivery_refund", "plan_review")),
         ).exists()
         ready = select(v.vpn_configuration_id).where(
             v.subscription_id == p.subscription_id, v.status == "active", v.desired_state == "active",
@@ -129,9 +130,12 @@ class PaymentCheckRepository:
             c.status.label("check_status"), c.last_checked_at, c.requested_at, c.requested_by, c.last_reason,
             p.starts_at, p.expires_at, p.is_paid, disputed.label("disputed"), ready.label("ready"),
             refunds.label("refunded_minor"),
+            access_fulfillments.c.status.label("delivery"), access_fulfillments.c.choice,
+            access_fulfillments.c.offered_at, access_fulfillments.c.paid_at.label("waiting_since"),
         ).select_from(
             payment_orders.outerjoin(checks, c.payment_order_id == o.payment_order_id)
             .outerjoin(subscription_periods, p.payment_order_id == o.payment_order_id)
+            .outerjoin(access_fulfillments, access_fulfillments.c.payment_order_id == o.payment_order_id)
         ).where(o.user_id == user_id)
         if order_id is not None:
             stmt = stmt.where(o.payment_order_id == order_id)

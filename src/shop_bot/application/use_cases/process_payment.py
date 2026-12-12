@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.use_cases.fulfillment import accept_paid_order, cancel_delivery, pending_access
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -173,6 +174,12 @@ class ProcessPayment:
             # Renewal also locks subscription before period. The unlocked
             # reference only tells us which subscription to lock first.
             order_id = int(order.id)
+            if "capacity" in order.metadata:
+                stopped, revoke_id = await cancel_delivery(uow, order, now)
+                if stopped:
+                    event.mark_processed(now)
+                    await uow.payments.save_event_entity(event)
+                    return {"status": "processed", "subscription_id": None, "revoke_vpn_configuration_id": revoke_id}
             ref = await uow.subscriptions.get_period_by_payment_order_id(order_id)
             subscription = period = None
             if ref is not None and ref.subscription_id is not None:
@@ -200,7 +207,8 @@ class ProcessPayment:
                     active_vpn = await uow.vpn.get_active_entity_for_subscription(int(period.subscription_id))
                     if active_vpn is not None and active_vpn.id is not None:
                         revoke_id = int(active_vpn.id)
-                if not await uow.subscriptions.has_funded_period_after(int(period.subscription_id), now):
+                if (not await uow.subscriptions.has_funded_period_after(int(period.subscription_id), now)
+                        and not await pending_access(uow, int(period.subscription_id))):
                     subscription.expire(now)
                     await uow.subscriptions.save_entity(subscription)
         event.mark_processed(now)
@@ -364,18 +372,21 @@ class ProcessPayment:
                 event.mark_processed(now)
                 await uow.payments.save_event_entity(event)
                 return {"status": "processed", "subscription_id": None}
-            activation = await self.activate_subscription.execute(
-                repository=uow.subscriptions,
-                user_id=order.user_id,
-                tariff_id=order.tariff_id,
-                period_days=order.requested_period_days,
-                now=now,
-                payment_order_id=int(order.id),
-            )
-            if activation.subscription.id is None or activation.period.id is None:
-                raise RuntimeError("Subscription activation was not persisted")
-            subscription_id = activation.subscription.id
-            await self._emit_subscription_activated(uow, activation)
+            if "capacity" in order.metadata:
+                subscription_id = await accept_paid_order(uow, order, now)
+            else:
+                activation = await self.activate_subscription.execute(
+                    repository=uow.subscriptions,
+                    user_id=order.user_id,
+                    tariff_id=order.tariff_id,
+                    period_days=order.requested_period_days,
+                    now=now,
+                    payment_order_id=int(order.id),
+                )
+                if activation.subscription.id is None or activation.period.id is None:
+                    raise RuntimeError("Subscription activation was not persisted")
+                subscription_id = activation.subscription.id
+                await self._emit_subscription_activated(uow, activation)
 
         event.mark_processed(now)
         await uow.payments.save_event_entity(event)

@@ -98,7 +98,10 @@ class BotOrderStatus(BaseModel):
     currency: str
     refunded_minor: int
     state: Literal["pending", "checking", "paid", "cancelled", "unavailable", "disputed", "refunded"]
-    issuance: Literal["scheduled", "preparing", "ready", "ended"] | None = None
+    issuance: Literal["scheduled", "preparing", "ready", "ended", "paid_waiting", "refund_requested"] | None = None
+    waiting_since: datetime | None = None
+    offer_choice: bool = False
+    wait_confirmed: bool = False
     starts_at: datetime | None = None
     last_checked_at: datetime | None = None
     requested_at: datetime | None = None

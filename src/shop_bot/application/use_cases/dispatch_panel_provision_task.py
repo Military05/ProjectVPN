@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Callable, Literal
 from uuid import UUID, uuid4
 
+from shop_bot.application.use_cases.fulfillment import dispatch_window, issue_paid_periods, pending_access
 from shop_bot.application.delivery import recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -99,6 +100,17 @@ class DispatchPanelProvisionTask:
                 return {"status": str(task.status), "panel_task_id": panel_task_id}
             if not task.can_dispatch(now):
                 return {"status": str(task.status), "panel_task_id": panel_task_id}
+            if not task.compensation_required:
+                valid, expires = await dispatch_window(
+                    uow, subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id,
+                    generation=task.vpn_generation, now=now,
+                )
+                if not valid:
+                    task.cancel(now=now)
+                    await uow.vpn.save_panel_task_entity(task)
+                    return {"status": "cancelled", "panel_task_id": panel_task_id}
+                if expires and not task.attempts:
+                    task.payload = {**task.payload, "expires_at": expires.isoformat()}
             attempt_no = task.start_attempt(
                 now=now,
                 lease_expires_at=now + timedelta(seconds=self.lease_seconds),
@@ -132,7 +144,8 @@ class DispatchPanelProvisionTask:
 
             # Lock order is Task -> Subscription -> VPN. The pre-lock task payload is
             # only operation ownership; current paid access is authoritative here.
-            await uow.subscriptions.get_entity(task.subscription_id, for_update=True)
+            subscription = await uow.subscriptions.get_entity(task.subscription_id, for_update=True)
+            pending = await pending_access(uow, task.subscription_id, lock=True)
             period = await uow.subscriptions.get_current_period_entity(task.subscription_id, now)
             configuration = await uow.vpn.get_entity(task.vpn_configuration_id, for_update=True)
             if configuration is None:
@@ -143,7 +156,13 @@ class DispatchPanelProvisionTask:
                 and configuration.desired_state is VpnDesiredState.ACTIVE
                 and configuration.status is VpnConfigurationStatus.PROVISIONING
             )
-            if current_operation and period is not None:
+            issued = False
+            if current_operation and subscription and pending:
+                issued = await issue_paid_periods(
+                    uow, subscription, pending, configuration_id=task.vpn_configuration_id, now=now,
+                    source="panel_confirmation", confirmed_at=now,
+                )
+            if current_operation and (period is not None or issued):
                 configuration.activate()
                 await uow.vpn.save_entity(configuration)
                 task.complete(now=now)

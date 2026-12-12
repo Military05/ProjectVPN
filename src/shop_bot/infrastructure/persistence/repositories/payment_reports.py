@@ -72,6 +72,8 @@ SELECT 'missing_period' AS kind, o.payment_order_id AS reference, o.provider, o.
   LEFT JOIN refunded r ON r.payment_attempt_id=f.payment_attempt_id AND r.currency=o.currency
  WHERE o.status='paid' AND o.paid_at>=:start AND o.paid_at<:stop
    AND coalesce(r.refunded_minor,0)<o.amount_minor
+   AND NOT EXISTS (SELECT 1 FROM access_fulfillments d WHERE d.payment_order_id=o.payment_order_id
+                   AND d.status IN ('paid_waiting','issuing','scheduled','review','refund_requested'))
    AND NOT EXISTS (SELECT 1 FROM subscription_periods p WHERE p.payment_order_id=o.payment_order_id AND p.is_paid)
 UNION ALL
 SELECT 'period_without_basis',p.subscription_period_id,coalesce(o.provider,'internal'),p.payment_order_id,

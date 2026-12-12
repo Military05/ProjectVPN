@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 from uuid import uuid4
 
+from shop_bot.application.use_cases.capacity import Capacity
+from shop_bot.application.use_cases.fulfillment import issue_paid_periods, pending_access
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
@@ -43,6 +46,7 @@ class ProvisionCleanupPlan:
 class ProvisionRecoveryPlan:
     subscription_id: int
     vpn_configuration_id: int
+    expiry_task_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -57,6 +61,8 @@ class ProvisionVpn:
     xui_inbound_id: int
     clock: Callable[[], datetime]
     node_health_stale_after_seconds: int = 180
+    capacity: Capacity | None = None
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
     node_selector: WeightedNodeSelector = field(default_factory=WeightedNodeSelector)
 
     async def execute(self, *, subscription_id: int) -> dict[str, str | int]:
@@ -72,6 +78,7 @@ class ProvisionVpn:
                 "vpn_configuration_id": plan.vpn_configuration_id,
             }
         if isinstance(plan, ProvisionRecoveryPlan):
+            await notify_expiry(self.job_queue, plan.expiry_task_id)
             return {
                 "status": "active",
                 "vpn_configuration_id": plan.vpn_configuration_id,
@@ -107,10 +114,23 @@ class ProvisionVpn:
 
             now = self.clock()
             period = await uow.subscriptions.get_current_period_entity(subscription_id, now)
-            if period is None:
+            pending = await pending_access(uow, subscription_id, lock=True)
+            if period is None and not pending:
                 return {"status": "no_current_access", "subscription_id": subscription_id}
+            assert subscription is not None
+            expires_at = period.expires_at if period else now + timedelta(days=sum(r["requested_period_days"] for r in pending))
             active = await uow.vpn.get_active_entity_for_subscription(subscription_id)
             if active is not None:
+                if pending and active.id:
+                    await self._bind(uow, active, pending, now)
+                    await issue_paid_periods(
+                        uow, subscription, await pending_access(uow, subscription_id, lock=True),
+                        configuration_id=active.id, now=now, source="existing_profile", confirmed_at=now,
+                    )
+                    expiry_id = await self.expiry_policy.plan(
+                        uow, active.id, event_key=f"delivery:{pending[0]['payment_order_id']}", now=now,
+                    )
+                    return ProvisionRecoveryPlan(subscription_id, active.id, expiry_id)
                 # The paid target can change without a new client or a panel read.
                 await uow.expiry.refresh(int(active.id), now=now)
                 return {"status": "active", "vpn_configuration_id": int(active.id)}
@@ -129,14 +149,27 @@ class ProvisionVpn:
                     vpn_configuration_id=latest.id,
                 )
             if latest is not None and latest.status is VpnConfigurationStatus.PROVISIONING:
+                if pending:
+                    await self._bind(uow, latest, pending, now)
                 return await self._reuse_existing_provisioning(
                     uow,
                     latest=latest,
-                    expires_at=period.expires_at,
+                    expires_at=expires_at,
                     now=now,
                 )
 
-            endpoint_row = await self._select_endpoint(uow, now)
+            if self.capacity and (
+                pending or self.capacity.policy.enabled or await uow.capacity.has_claims(now)
+            ):
+                first = pending[0] if pending else None
+                now, endpoint_row = await self.capacity.select(
+                    uow, server_id=first["requested_server_id"] or 0 if first else 0,
+                    order_id=first["payment_order_id"] if first else 0, paid=True,
+                )
+                for item in pending:
+                    await uow.capacity.amend(item["payment_order_id"], now=now, last_attempt_at=now)
+            else:
+                endpoint_row = await self._select_endpoint(uow, now)
             if endpoint_row is None:
                 return {"status": "waiting_for_node_capacity"}
             endpoint = self._endpoint_from_row(endpoint_row)
@@ -148,6 +181,8 @@ class ProvisionVpn:
             )
             if configuration.id is None:
                 raise RuntimeError("VPN configuration was not persisted")
+            if pending:
+                await self._bind(uow, configuration, pending, now)
             await uow.expiry.refresh(configuration.id, now=now)
             config_row = await uow.vpn.get_configuration_with_endpoint(configuration.id)
             if config_row is None:
@@ -158,7 +193,7 @@ class ProvisionVpn:
                     uow,
                     configuration=configuration,
                     config_row=config_row,
-                    expires_at=period.expires_at,
+                    expires_at=expires_at,
                     now=now,
                 )
                 if task.id is None:
@@ -175,7 +210,7 @@ class ProvisionVpn:
                 configuration=configuration,
                 endpoint=endpoint,
                 config_row=config_row,
-                expires_at=period.expires_at,
+                expires_at=expires_at,
                 now=now,
             )
             if task.id is None:
@@ -185,6 +220,29 @@ class ProvisionVpn:
                 vpn_configuration_id=configuration.id,
                 node_task_id=task.id,
                 should_enqueue=task.status is NodeTaskStatus.PENDING,
+            )
+
+    @staticmethod
+    async def _bind(
+        uow: UnitOfWork, configuration: VpnConfiguration, pending: list[Mapping[str, Any]], now: datetime,
+    ) -> None:
+        location = await uow.capacity.location(configuration.server_endpoint_id)
+        for row in pending:
+            oid = row["payment_order_id"]
+            if row["requested_server_id"] and row["requested_server_id"] != location:
+                await uow.capacity.release(oid, now=now)
+                await uow.capacity.amend(oid, now=now, status="review")
+                await uow.finance.report(
+                    key=f"delivery:{oid}", kind="delivery_conflict", provider=row["provider"], now=now,
+                    order_id=oid, details={"reason": "location_changed"},
+                )
+                continue
+            reservation = await uow.capacity.held(oid, now)
+            consumed = reservation and reservation["server_endpoint_id"] == configuration.server_endpoint_id
+            await uow.capacity.release(oid, now=now, configuration_id=configuration.id if consumed else None)
+            await uow.capacity.amend(
+                oid, now=now, status="issuing", vpn_configuration_id=configuration.id, last_attempt_at=now,
+                server_endpoint_id=configuration.server_endpoint_id,
             )
 
     async def _select_endpoint(self, uow: UnitOfWork, now: datetime) -> Mapping[str, Any] | None:
@@ -269,7 +327,7 @@ class ProvisionVpn:
                 return await self._recover_succeeded_provision(
                     uow,
                     configuration=latest,
-                    remote_client_ref=task.remote_client_ref,
+                    remote_client_ref=task.remote_client_ref, completed_at=task.completed_at,
                 )
             elif task.status in {NodeTaskStatus.FAILED, NodeTaskStatus.CANCELLED}:
                 return ProvisionCleanupPlan(
@@ -297,7 +355,7 @@ class ProvisionVpn:
         elif task.status is PanelProvisionTaskStatus.SUCCEEDED:
             return await self._recover_succeeded_provision(
                 uow,
-                configuration=latest,
+                configuration=latest, completed_at=task.completed_at,
             )
         elif task.status in {
             PanelProvisionTaskStatus.FAILED,
@@ -316,15 +374,25 @@ class ProvisionVpn:
             should_enqueue=task.status is PanelProvisionTaskStatus.PENDING,
         )
 
-    @staticmethod
     async def _recover_succeeded_provision(
+        self,
         uow: UnitOfWork,
         *,
         configuration: VpnConfiguration,
         remote_client_ref: str | None = None,
+        completed_at: datetime | None = None,
     ) -> ProvisionRecoveryPlan:
         if configuration.id is None:
             raise RuntimeError("Persisted VPN configuration has no id")
+        now = self.clock()
+        due = await pending_access(uow, configuration.subscription_id, lock=True)
+        if due:
+            subscription = await uow.subscriptions.get_entity(configuration.subscription_id, for_update=True)
+            if not subscription or not await issue_paid_periods(
+                uow, subscription, due, configuration_id=configuration.id, now=now,
+                source="saved_task_result", confirmed_at=completed_at,
+            ):
+                raise RuntimeError("Could not match the delivery to its paid order")
         configuration.activate(remote_client_ref)
         await uow.vpn.save_entity(configuration)
         await uow.audit.append(
@@ -336,7 +404,11 @@ class ProvisionVpn:
                 "subscription_id": configuration.subscription_id,
             },
         )
+        expiry_id = await self.expiry_policy.plan(
+            uow, configuration.id, event_key=f"recovered-issue:{configuration.id}:{configuration.generation}", now=now,
+        )
         return ProvisionRecoveryPlan(
+            expiry_task_id=expiry_id,
             subscription_id=configuration.subscription_id,
             vpn_configuration_id=configuration.id,
         )

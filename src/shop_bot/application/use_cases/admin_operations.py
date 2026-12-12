@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.application.use_cases.fulfillment import accept_paid_order
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -101,37 +102,44 @@ class AdminOperations:
             await uow.payments.save_order_entity(order)
             if self.activate_subscription is None:
                 raise RuntimeError("ActivateSubscription is not configured")
-            activation = await self.activate_subscription.execute(
-                repository=uow.subscriptions,
-                user_id=order.user_id,
-                tariff_id=order.tariff_id,
-                period_days=order.requested_period_days,
-                now=now,
-                payment_order_id=int(order.id),
-            )
-            if activation.subscription.id is None or activation.period.id is None:
-                raise RuntimeError("Subscription activation was not persisted")
-            subscription_id = int(activation.subscription.id)
-            expiry_task_id = await self.expiry_policy.plan_subscription(
-                uow, subscription_id, event_key=f"manual:{payment_order_id}", now=now,
-            )
-            await uow.audit.append(
-                event_name=AuditEventName.SUBSCRIPTION_ACTIVATED,
-                aggregate_type=AuditAggregateType.SUBSCRIPTION,
-                aggregate_id=subscription_id,
-                payload={
-                    "subscription_id": subscription_id,
-                    "subscription_period_id": int(activation.period.id),
-                    "starts_at": activation.period.starts_at.isoformat(),
-                    "expires_at": activation.period.expires_at.isoformat(),
-                },
-            )
+            if "capacity" in order.metadata:
+                subscription_id = await accept_paid_order(uow, order, now)
+            else:
+                activation = await self.activate_subscription.execute(
+                    repository=uow.subscriptions,
+                    user_id=order.user_id,
+                    tariff_id=order.tariff_id,
+                    period_days=order.requested_period_days,
+                    now=now,
+                    payment_order_id=int(order.id),
+                )
+                if activation.subscription.id is None or activation.period.id is None:
+                    raise RuntimeError("Subscription activation was not persisted")
+                subscription_id = int(activation.subscription.id)
+                await uow.audit.append(
+                    event_name=AuditEventName.SUBSCRIPTION_ACTIVATED,
+                    aggregate_type=AuditAggregateType.SUBSCRIPTION,
+                    aggregate_id=subscription_id,
+                    payload={
+                        "subscription_id": subscription_id,
+                        "subscription_period_id": int(activation.period.id),
+                        "starts_at": activation.period.starts_at.isoformat(),
+                        "expires_at": activation.period.expires_at.isoformat(),
+                    },
+                )
+            expiry_task_id = None
+            if subscription_id is not None:
+                expiry_task_id = await self.expiry_policy.plan_subscription(
+                    uow, subscription_id, event_key=f"manual:{payment_order_id}", now=now,
+                )
             await uow.audit.append(
                 event_name=AuditEventName.PAYMENT_MANUALLY_SETTLED,
                 aggregate_type=AuditAggregateType.PAYMENT_ORDER,
                 aggregate_id=int(order.id),
                 payload={"payment_order_id": int(order.id), "subscription_id": subscription_id},
             )
+        if subscription_id is None:
+            return {"payment_order_id": payment_order_id, "status": "paid_waiting"}
         await notify_committed(self.job_queue, JobName.PROVISION_SUBSCRIPTION, subscription_id)
         await notify_expiry(self.job_queue, expiry_task_id)
         return {"payment_order_id": payment_order_id, "subscription_id": subscription_id, "status": "paid"}

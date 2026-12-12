@@ -50,6 +50,10 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
     if order.state == "paid":
         if order.issuance == "scheduled" and order.starts_at:
             lines.append(f"Период начнётся {_time(order.starts_at)}.")
+        elif order.issuance == "paid_waiting":
+            lines.append("Платёж получен. Ждём свободное место. Срок начнётся, когда профиль будет готов.")
+        elif order.issuance == "refund_requested":
+            lines.append("Запрос на возврат передан сотруднику. Проверить результат можно в истории заказов.")
         elif order.issuance == "ready":
             lines.append("Доступ выдан. Ключ доступен в разделе «Мой VPN».")
         elif order.issuance == "ended":

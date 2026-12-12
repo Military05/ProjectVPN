@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Callable
 from uuid import UUID, uuid4
 
+from shop_bot.application.use_cases.fulfillment import pending_access
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.revoke_reason import VpnRevokeReason
@@ -102,7 +103,7 @@ class ReconcileSubscriptions:
                 return False
             # A refund can leave a gap before a later paid period. Recheck
             # after locking, since the anomaly candidate may already be stale.
-            if await uow.subscriptions.has_funded_period_after(subscription_id, now):
+            if await uow.subscriptions.has_funded_period_after(subscription_id, now) or await pending_access(uow, subscription_id):
                 return False
             subscription.expire(now)
             await uow.subscriptions.save_entity(subscription)

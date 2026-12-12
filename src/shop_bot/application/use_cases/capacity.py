@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from shop_bot.application.ports import UnitOfWorkFactory
+from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
+from shop_bot.application.delivery import recover_batch
+from shop_bot.application.job_names import JobName
 from shop_bot.core.exceptions import CapacityUnavailable, ConflictError
 from shop_bot.domain.entities.payment import PaymentOrder
 from shop_bot.domain.repositories.interfaces import UnitOfWork
@@ -20,6 +22,7 @@ class Capacity:
     policy: CapacityPolicy
     uow_factory: UnitOfWorkFactory
     clock: Callable[[], datetime]
+    job_queue: JobQueue
     selector: WeightedNodeSelector = field(default_factory=WeightedNodeSelector)
 
     async def stock(self, uow: UnitOfWork, *, server_id: int = 0, order_id: int = 0) -> tuple[datetime, list[Row]]:
@@ -111,3 +114,14 @@ class Capacity:
                                           "held_until": expires.isoformat() if expires else None},
         }
         await uow.payments.save_order_entity(order)
+
+    # Rebuild delivery from PostgreSQL after a missing queue message.
+    async def wake(self) -> dict[str, int]:
+        async with self.uow_factory() as uow:
+            subscriptions = await uow.capacity.waiting_subscriptions(100)
+        return await recover_batch(self.job_queue, JobName.PROVISION_SUBSCRIPTION, subscriptions)
+
+    async def run_due(self) -> dict[str, int]:
+        async with self.uow_factory() as uow:
+            expired = await uow.capacity.expire(self.clock())
+        return {"expired": expired, **await self.wake()}

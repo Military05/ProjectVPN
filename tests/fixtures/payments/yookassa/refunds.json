@@ -1,0 +1,20 @@
+{
+  "type": "list",
+  "items": [
+    {
+      "id": "test-refund-400",
+      "payment_id": "test-payment-1000",
+      "status": "succeeded",
+      "amount": {"value": "4.00", "currency": "RUB"},
+      "created_at": "2026-12-12T10:01:00.250Z"
+    },
+    {
+      "id": "test-refund-600",
+      "payment_id": "test-payment-1000",
+      "status": "succeeded",
+      "amount": {"value": "6.00", "currency": "RUB"},
+      "created_at": "2026-12-12T10:02:00.650Z"
+    }
+  ],
+  "next_cursor": "page-two"
+}

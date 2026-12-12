@@ -116,6 +116,9 @@ class FakePaymentRepository:
     async def get_order_entity(self, order_id: int, *, for_update: bool = False) -> PaymentOrder | None:
         return self.order if order_id == self.order.id else None
 
+    async def sum_provider_transactions(self, **kwargs: Any) -> int:
+        return 0
+
     async def save_event_entity(self, event: PaymentEvent) -> None:
         self.event = event
 
@@ -139,8 +142,18 @@ class FakeAuditRepository:
         return len(self.events)
 
 
+class FinanceCases:
+    def __init__(self):
+        self.items = []
+
+    async def report(self, **kwargs):
+        self.items.append(kwargs)
+        return len(self.items)
+
+
 class FakeUnitOfWork:
     def __init__(self) -> None:
+        self.finance = FinanceCases()
         self.payments = FakePaymentRepository()
         self.subscriptions = FakeSubscriptionRepository()
         self.audit = FakeAuditRepository()
@@ -248,6 +261,7 @@ async def test_paid_payment_invariant_failure_has_no_success_side_effects(mutati
     assert uow.payments.order.status is PaymentStatus.PENDING
     assert uow.payments.attempt.status is PaymentStatus.PENDING
     assert uow.payments.event.status is PaymentEventStatus.FAILED
+    assert uow.finance.items[0]["kind"] == "settlement_mismatch"
     assert uow.subscriptions.active is None
     assert uow.payments.transactions == []
     assert uow.audit.events == []
@@ -272,6 +286,7 @@ async def test_paid_payment_unknown_exact_attempt_cannot_mark_order_paid() -> No
     assert uow.payments.order.status is PaymentStatus.PENDING
     assert uow.payments.attempt.status is PaymentStatus.PENDING
     assert uow.payments.event.status is PaymentEventStatus.FAILED
+    assert uow.finance.items[0]["kind"] == "settlement_mismatch"
     assert queue.jobs == []
 
 

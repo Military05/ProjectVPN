@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransactio
 
 from shop_bot.infrastructure.persistence.repositories import (
     AdminRepository,
+    FinanceRepository,
     AuditRepository,
     ExpiryScanRepository,
     MaintenanceRepository,
@@ -33,6 +34,7 @@ class SqlAlchemyUnitOfWork:
         self.vpn: VpnRepository
         self.expiry: VpnExpiryRepository
         self.expiry_scan: ExpiryScanRepository
+        self.finance: FinanceRepository
         self.admin: AdminRepository
         self.nodes: NodeRepository
         self.audit: AuditRepository
@@ -48,6 +50,7 @@ class SqlAlchemyUnitOfWork:
         self.vpn = VpnRepository(self.connection)
         self.expiry = VpnExpiryRepository(self.connection)
         self.expiry_scan = ExpiryScanRepository(self.connection)
+        self.finance = FinanceRepository(self.connection)
         self.admin = AdminRepository(self.connection)
         self.nodes = NodeRepository(self.connection)
         self.audit = AuditRepository(self.connection)

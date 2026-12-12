@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import Any, Protocol, Self
 from uuid import UUID
 
+from shop_bot.domain.payments.models import LedgerResult
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
 from shop_bot.domain.entities import (
     Node,
@@ -108,6 +109,16 @@ class SubscriptionRepository(Protocol):
     ) -> list[Row]: ...
 
 
+class FinanceRepository(Protocol):
+    async def report(
+        self, *, key: str, kind: str, provider: str, now: datetime, details: dict[str, Any],
+        order_id: int | None = None, attempt_id: int | None = None,
+        payment_id: str | None = None, refund_id: str | None = None, event_id: int | None = None,
+    ) -> int: ...
+
+    async def resolve(self, key: str, *, now: datetime, reason: str) -> None: ...
+
+
 class PaymentRepository(Protocol):
     async def get_order_entity(
         self,
@@ -204,10 +215,14 @@ class PaymentRepository(Protocol):
         amount_minor: int,
         currency: str,
         payload: dict[str, Any],
-    ) -> None: ...
+        operation_id: str | None = None,
+    ) -> LedgerResult: ...
+
+    async def settled_attempt_id(self, payment_order_id: int) -> int | None: ...
 
     async def sum_provider_transactions(
-        self, *, payment_order_id: int, provider: str, transaction_type: str, transaction_status: str
+        self, *, payment_order_id: int, provider: str, transaction_type: str, transaction_status: str,
+        payment_attempt_id: int | None = None,
     ) -> int: ...
 
 class ServerRepository(Protocol):
@@ -560,6 +575,7 @@ class UnitOfWork(Protocol):
     users: UserRepository
     admin: AdminRepository
     subscriptions: SubscriptionRepository
+    finance: FinanceRepository
     payments: PaymentRepository
     servers: ServerRepository
     vpn: VpnRepository

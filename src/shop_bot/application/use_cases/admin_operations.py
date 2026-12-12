@@ -92,6 +92,11 @@ class AdminOperations:
                 raise NotFoundError("Order not found")
             if not order.mark_paid(now):
                 return {"payment_order_id": payment_order_id, "status": "already_paid"}
+            if await uow.payments.sum_provider_transactions(
+                payment_order_id=payment_order_id, provider=order.provider,
+                transaction_type="refund_succeeded", transaction_status="succeeded",
+            ):
+                raise ConflictError("Reconcile the recorded refund before issuing access")
             order.metadata = {**order.metadata, "manual_settlement": {"settled_at": now.isoformat(), "source": "admin"}}
             await uow.payments.save_order_entity(order)
             if self.activate_subscription is None:

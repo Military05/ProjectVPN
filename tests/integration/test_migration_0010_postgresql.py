@@ -47,7 +47,7 @@ def _asyncpg_url(raw_url: str) -> URL:
 
 def _migrate(
     revision: str, database_url: str, *, action: str = "upgrade", expect_expiry_guard: bool = False,
-    expect_delivery_guard: bool = False,
+    expect_delivery_guard: bool = False, guard: str | None = None,
 ) -> None:
     environment = os.environ.copy()
     environment["DATABASE_URL"] = database_url
@@ -55,10 +55,12 @@ def _migrate(
         [sys.executable, "-m", "alembic", action, revision],
         cwd=ROOT,
         env=environment,
-        check=not (expect_expiry_guard or expect_delivery_guard),
-        stderr=subprocess.PIPE if expect_expiry_guard or expect_delivery_guard else None,
+        check=not (expect_expiry_guard or expect_delivery_guard or guard),
+        stderr=subprocess.PIPE if expect_expiry_guard or expect_delivery_guard or guard else None,
         text=True,
     )
+    if guard:
+        assert result.returncode != 0 and guard in result.stderr
     if expect_delivery_guard:
         assert result.returncode != 0
         assert "Cannot downgrade 0013: expiry delivery history would be lost" in result.stderr
@@ -571,8 +573,62 @@ async def test_0014_rollback_discards_only_sweep_progress_and_preserves_delivery
             assert (await conn.execute(snapshot)).all() == states
             assert (await conn.execute(delivery)).all() == tasks
         _migrate("20261212_0014", database_url)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "20261212_0014"
+        _migrate("head", database_url)
         await assert_schema_at_head(engine)
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT count(*) FROM vpn_expiry_scan")) == 0
             assert (await conn.execute(snapshot)).all() == states
             assert (await conn.execute(delivery)).all() == tasks
+
+
+async def test_0015_effects_survive_roundtrip_and_ambiguous_history_is_preserved() -> None:
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0014", database_url)
+        async with engine.connect() as conn:
+            for stmt in (
+                "INSERT INTO users (name_or_nick) VALUES ('customer')",
+                "INSERT INTO tariffs (tariff_name) VALUES ('month')",
+                """INSERT INTO payment_orders (user_id,tariff_id,provider,status,amount_minor,
+                       currency,requested_period_days,idempotency_key)
+                   VALUES (1,1,'yookassa','paid',1000,'RUB',30,'order')""",
+                """INSERT INTO payment_attempts (payment_order_id,provider,status,provider_payment_id)
+                   VALUES (1,'yookassa','paid','original')""",
+                """INSERT INTO provider_transactions
+                   (payment_order_id,payment_attempt_id,provider,transaction_type,provider_transaction_key,
+                    transaction_status,amount_minor,currency,payload) VALUES
+                   (1,1,'yookassa','payment_paid','payment-1','paid',1000,'RUB','{}'),
+                   (1,1,'yookassa','refund_succeeded','refund-a','succeeded',100,'RUB',
+                    '{"object":{"id":"a"}}'),
+                   (1,1,'yookassa','refund_succeeded','refund-b','succeeded',200,'RUB',
+                    '{"provider_refund_id":"b"}'),
+                   (1,1,'yookassa','refund_succeeded','yookassa:refund:c:succeeded','succeeded',300,'RUB','{}')""",
+            ):
+                await conn.exec_driver_sql(stmt)
+        for iteration in range(2):
+            _migrate("20261212_0015", database_url)
+            async with engine.connect() as conn:
+                assert set(await conn.scalars(text("SELECT operation_id FROM payment_effects"))) == {
+                    "original", "a", "b", "c",
+                }
+                assert await conn.scalar(text("SELECT count(*) FROM payment_cases")) == 0
+            _migrate("20261212_0014", database_url, action="downgrade")
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql("""
+                INSERT INTO provider_transactions
+                (payment_order_id,payment_attempt_id,provider,transaction_type,provider_transaction_key,
+                 transaction_status,amount_minor,currency,payload) VALUES
+                (1,1,'yookassa','refund_succeeded','duplicate','succeeded',100,'RUB','{"object":{"id":"a"}}'),
+                (1,1,'yookassa','refund_succeeded','unknown','succeeded',100,'RUB','{}')
+            """)
+        _migrate("20261212_0015", database_url)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM provider_transactions")) == 6
+            assert await conn.scalar(text("SELECT count(*) FROM payment_effects")) == 4
+            assert await conn.scalar(text("SELECT count(*) FROM payment_cases WHERE kind='legacy_operation'")) == 2
+            assert await PaymentRepository(conn).sum_provider_transactions(
+                payment_order_id=1, provider="yookassa", transaction_type="refund_succeeded",
+                transaction_status="succeeded", payment_attempt_id=1,
+            ) == 600
+        _migrate("20261212_0014", database_url, action="downgrade", guard="Cannot downgrade 0015")

@@ -926,3 +926,53 @@ audit_events = Table(
 )
 Index("idx_audit_events_aggregate", audit_events.c.aggregate_type, audit_events.c.aggregate_id, audit_events.c.created_at.desc())
 Index("idx_audit_events_name_created", audit_events.c.event_name, audit_events.c.created_at.desc())
+
+
+payment_effects = Table(
+    "payment_effects",
+    metadata,
+    Column("provider", Text, primary_key=True),
+    Column("kind", Text, primary_key=True),
+    Column("operation_id", Text, primary_key=True),
+    Column("provider_transaction_id", BigInteger,
+           ForeignKey("provider_transactions.provider_transaction_id", ondelete="RESTRICT"), nullable=False, unique=True),
+    CheckConstraint("kind IN ('payment_paid','refund_succeeded')", name="kind"),
+    CheckConstraint("btrim(operation_id) <> ''", name="operation_id"),
+)
+
+payment_cases = Table(
+    "payment_cases",
+    metadata,
+    Column("payment_case_id", BigInteger, Identity(always=True), primary_key=True),
+    Column("case_key", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("provider", Text, nullable=False),
+    Column("provider_payment_id", Text),
+    Column("provider_refund_id", Text),
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT")),
+    Column("payment_attempt_id", BigInteger, ForeignKey("payment_attempts.payment_attempt_id", ondelete="RESTRICT")),
+    Column("payment_event_id", BigInteger, ForeignKey("payment_events.payment_event_id", ondelete="RESTRICT")),
+    Column("details", json_type, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("status", Text, nullable=False, server_default=text("'open'")),
+    Column("assignee", Text, nullable=False, server_default=text("'duty'")),
+    Column("occurrences", Integer, nullable=False, server_default=text("1")),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("due_at", DateTime(timezone=True), nullable=False),
+    Column("notified_at", DateTime(timezone=True)),
+    Column("resolution", Text),
+    Column("closed_at", DateTime(timezone=True)),
+    CheckConstraint("status IN ('open','assigned','closed')", name="status"),
+    CheckConstraint(
+        "(status='closed' AND closed_at IS NOT NULL AND resolution IS NOT NULL AND btrim(resolution)<>'') "
+        "OR (status<>'closed' AND closed_at IS NULL AND resolution IS NULL)", name="resolution",
+    ),
+)
+Index("uq_payment_cases_open", payment_cases.c.case_key, unique=True, postgresql_where=text("status <> 'closed'"))
+Index("idx_payment_cases_order", payment_cases.c.payment_order_id)
+Index("idx_payment_cases_external", payment_cases.c.provider, payment_cases.c.provider_payment_id)
+Index("idx_payment_cases_refund", payment_cases.c.provider, payment_cases.c.provider_refund_id)
+Index("idx_payment_cases_due", payment_cases.c.due_at, payment_cases.c.payment_case_id,
+      postgresql_where=text("status <> 'closed' AND notified_at IS NULL"))
+Index("idx_payment_events_unmatched", payment_events.c.provider, payment_events.c.provider_payment_id,
+      postgresql_where=text("status = 'processing' AND payment_attempt_id IS NULL"))

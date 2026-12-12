@@ -2,13 +2,25 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
-from shop_bot.domain.payments.models import NormalizedWebhookEvent, PaymentIntent
+from shop_bot.domain.payments.models import (
+    LookupIssue, PaymentLookupError, NormalizedWebhookEvent, PaymentIntent, RefundPage, VerifiedPaymentEvent,
+)
 
 
 class PaymentAdapter(ABC):
     provider: str
+
+    async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent:
+        raise PaymentLookupError(LookupIssue.UNSUPPORTED)
+
+    async def list_refunds(
+        self, *, provider_payment_id: str | None = None, cursor: str | None = None,
+        created_from: datetime | None = None, created_to: datetime | None = None, limit: int = 50,
+    ) -> RefundPage:
+        raise PaymentLookupError(LookupIssue.UNSUPPORTED)
 
     @abstractmethod
     async def create_payment(

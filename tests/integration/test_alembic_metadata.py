@@ -16,6 +16,8 @@ def test_required_tables_exist_in_metadata() -> None:
         "vpn_expiry_tasks",
         "payment_orders",
         "payment_attempts",
+        "payment_effects",
+        "payment_cases",
         "payment_events",
         "provider_transactions",
         "webhook_inbox",

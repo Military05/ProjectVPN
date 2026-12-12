@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Literal
 
 
@@ -18,7 +19,7 @@ class PaymentIntent:
 
 
 @dataclass(slots=True)
-class NormalizedWebhookEvent:
+class VerifiedPaymentEvent:
     provider: str
     event_key: str
     event_type: str
@@ -29,3 +30,37 @@ class NormalizedWebhookEvent:
     amount_minor: int | None = None
     currency: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
+    provider_refund_id: str | None = None
+    reported_provider: str | None = None
+
+
+# Compatibility for the providers and callers that only handle notifications.
+NormalizedWebhookEvent = VerifiedPaymentEvent
+
+
+@dataclass(frozen=True, slots=True)
+class RefundPage:
+    refunds: tuple[VerifiedPaymentEvent, ...]
+    next_cursor: str | None = None
+
+
+class LookupIssue(StrEnum):
+    NOT_FOUND = "not_found"
+    TEMPORARY = "temporary"
+    UNSUPPORTED = "unsupported"
+    INVALID = "invalid_response"
+    WRONG_ID = "wrong_operation"
+    UNAVAILABLE = "not_configured"
+    CURSOR = "invalid_cursor"
+
+
+class PaymentLookupError(RuntimeError):
+    def __init__(self, issue: LookupIssue) -> None:
+        super().__init__(issue.value)
+        self.issue = issue
+
+
+class LedgerResult(StrEnum):
+    INSERTED = "inserted"
+    DUPLICATE = "duplicate"
+    CONFLICT = "conflict"

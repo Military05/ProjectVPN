@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.core.exceptions import PaymentEventUnavailable
+from shop_bot.domain.payments.models import LedgerResult
 from shop_bot.domain.entities.payment import PaymentAttempt, PaymentEvent, PaymentOrder
 from shop_bot.infrastructure.persistence.sqlalchemy.mappers import (
     payment_attempt_from_row,
@@ -17,6 +18,7 @@ from shop_bot.infrastructure.persistence.sqlalchemy.mappers import (
 )
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     payment_attempts,
+    payment_effects,
     payment_events,
     payment_orders,
     provider_transactions,
@@ -215,7 +217,13 @@ class PaymentRepository:
     async def list_received_payment_event_ids(self, limit: int = 100) -> list[int]:
         result = await self.connection.execute(
             select(payment_events.c.payment_event_id)
-            .where(payment_events.c.status == "received")
+            .where((payment_events.c.status == "received") | (
+                (payment_events.c.status == "processing") & payment_events.c.payment_attempt_id.is_(None)
+                & select(payment_attempts.c.payment_attempt_id).where(
+                    payment_attempts.c.provider == payment_events.c.provider,
+                    payment_attempts.c.provider_payment_id == payment_events.c.provider_payment_id,
+                ).exists()
+            ))
             .order_by(payment_events.c.received_at.asc(), payment_events.c.payment_event_id.asc())
             .limit(limit)
         )
@@ -360,7 +368,8 @@ class PaymentRepository:
         amount_minor: int,
         currency: str,
         payload: dict[str, Any],
-    ) -> None:
+        operation_id: str | None = None,
+    ) -> LedgerResult:
         statement = (
             pg_insert(provider_transactions)
             .values(
@@ -381,17 +390,64 @@ class PaymentRepository:
                 ]
             )
         )
-        await self.connection.execute(statement)
+        if operation_id is None:
+            result = await self.connection.execute(statement.returning(provider_transactions.c.provider_transaction_id))
+            return LedgerResult.INSERTED if result.scalar_one_or_none() is not None else LedgerResult.DUPLICATE
+
+        # The original ledger is append-only. Roll back only our provisional row
+        # if a different delivery won the same external operation concurrently.
+        ledger = provider_transactions.c
+        effects = payment_effects.c
+        async with self.connection.begin_nested() as provisional:
+            row_id = await self.connection.scalar(statement.returning(ledger.provider_transaction_id))
+            if row_id is not None:
+                saved = await self.connection.scalar(
+                    pg_insert(payment_effects).values(
+                        provider=provider, kind=transaction_type, operation_id=operation_id,
+                        provider_transaction_id=row_id,
+                    ).on_conflict_do_nothing().returning(effects.provider_transaction_id)
+                )
+                if saved is not None:
+                    return LedgerResult.INSERTED
+                await provisional.rollback()
+        prior = (await self.connection.execute(
+            select(provider_transactions).join(payment_effects).where(
+                effects.provider == provider, effects.kind == transaction_type, effects.operation_id == operation_id,
+            )
+        )).mappings().one_or_none()
+        if (
+            prior is None or prior["payment_order_id"] != payment_order_id
+            or prior["payment_attempt_id"] != payment_attempt_id or prior["currency"] != currency
+            or prior["amount_minor"] != amount_minor or prior["transaction_status"] != transaction_status
+        ):
+            return LedgerResult.CONFLICT
+        return LedgerResult.DUPLICATE
+
+    async def settled_attempt_id(self, payment_order_id: int) -> int | None:
+        ledger = provider_transactions.c
+        return await self.connection.scalar(
+            select(ledger.payment_attempt_id).where(
+                ledger.payment_order_id == payment_order_id,
+                ledger.transaction_type == "payment_paid", ledger.transaction_status == "paid",
+            ).order_by(ledger.provider_transaction_id).limit(1)
+        )
 
     async def sum_provider_transactions(
-        self, *, payment_order_id: int, provider: str, transaction_type: str, transaction_status: str
+        self, *, payment_order_id: int, provider: str, transaction_type: str, transaction_status: str,
+        payment_attempt_id: int | None = None,
     ) -> int:
         result = await self.connection.execute(
-            select(func.coalesce(func.sum(provider_transactions.c.amount_minor), 0)).where(
+            select(func.coalesce(func.sum(provider_transactions.c.amount_minor), 0))
+            .select_from(provider_transactions.join(payment_effects).join(
+                payment_orders, payment_orders.c.payment_order_id == provider_transactions.c.payment_order_id,
+            )).where(
+                provider_transactions.c.currency == payment_orders.c.currency,
                 provider_transactions.c.payment_order_id == payment_order_id,
                 provider_transactions.c.provider == provider,
                 provider_transactions.c.transaction_type == transaction_type,
                 provider_transactions.c.transaction_status == transaction_status,
+                (provider_transactions.c.payment_attempt_id == payment_attempt_id
+                 if payment_attempt_id is not None else True),
             )
         )
         return int(result.scalar_one())
@@ -487,6 +543,12 @@ class PaymentRepository:
     async def save_event_entity(self, event: PaymentEvent) -> None:
         if event.id is None:
             raise ValueError("Cannot save payment event without id")
+        if event.payment_attempt_id is not None:
+            await self.connection.execute(
+                update(payment_events).where(
+                    payment_events.c.payment_event_id == event.id, payment_events.c.payment_attempt_id.is_(None),
+                ).values(payment_order_id=event.payment_order_id, payment_attempt_id=event.payment_attempt_id)
+            )
         await self.mark_payment_event_status(
             event.id,
             str(event.status),

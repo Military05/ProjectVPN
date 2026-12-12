@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, Protocol
 
 from shop_bot.application.job_names import JobName
 from shop_bot.domain.node_health import NodeHealthSnapshot
 from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading, UpdateClient
-from shop_bot.domain.payments.models import NormalizedWebhookEvent, PaymentIntent
+from shop_bot.domain.payments.models import (
+    NormalizedWebhookEvent, PaymentIntent, RefundPage, VerifiedPaymentEvent,
+)
 
 
 class PaymentGateway(Protocol):
+    async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent: ...
+
+    async def list_refunds(
+        self, *, provider_payment_id: str | None = None, cursor: str | None = None,
+        created_from: datetime | None = None, created_to: datetime | None = None, limit: int = 50,
+    ) -> RefundPage: ...
+
     async def create_payment(self, *, order: Mapping[str, Any], return_url: str) -> PaymentIntent: ...
 
     async def verify_and_normalize_webhook(

@@ -68,6 +68,7 @@ class Payments:
         return self.attempt
     async def get_order_entity(self, order_id: int, for_update: bool=False): return self.order
     async def create_provider_transaction(self, **kwargs: Any): self.transactions.append(kwargs)
+    async def settled_attempt_id(self, payment_order_id: int) -> int | None: return self.attempt.id
     async def sum_provider_transactions(self, **kwargs: Any): return self.cumulative
     async def save_event_entity(self, event: PaymentEvent): self.event = event
 
@@ -94,8 +95,18 @@ class Vpn:
     async def get_active_entity_for_subscription(self, sub_id: int): return self.config
 
 
+class FinanceCases:
+    def __init__(self):
+        self.items = []
+
+    async def report(self, **kwargs):
+        self.items.append(kwargs)
+        return len(self.items)
+
+
 class Uow:
     def __init__(self, payments: Payments, subs: Subs, vpn: Vpn, audit: Audit):
+        self.finance = FinanceCases()
         self.payments, self.subscriptions, self.vpn, self.audit = payments, subs, vpn, audit
     async def __aenter__(self): return self
     async def __aexit__(self, *args: Any): return None
@@ -103,7 +114,7 @@ class Uow:
 
 def scenario(*, refund_minor: int, cumulative: int, period: SubscriptionPeriod | None = None, funded_after: bool = False):
     event = PaymentEvent(id=1, payment_order_id=1, payment_attempt_id=2, provider="yookassa", event_type="refund.succeeded",
-        event_key=f"refund-{refund_minor}-{cumulative}", status=PaymentEventStatus.RECEIVED, payload={}, occurred_at=NOW,
+        event_key=f"refund-{refund_minor}-{cumulative}", status=PaymentEventStatus.RECEIVED, payload={"provider_refund_id": "ref-1"}, occurred_at=NOW,
         provider_payment_id="pay-1", amount_minor=refund_minor, currency="RUB")
     attempt = PaymentAttempt(id=2, payment_order_id=1, provider="yookassa", status=PaymentStatus.PAID, provider_payment_id="pay-1")
     order = PaymentOrder(id=1, user_id=1, tariff_id=1, provider="yookassa", status=PaymentStatus.PAID,

@@ -261,6 +261,22 @@ class PaymentEvent:
             normalized_currency = self.currency.strip().upper()
             self.currency = normalized_currency or None
 
+    @property
+    def refund_id(self) -> str | None:
+        if self.event_type != "refund.succeeded":
+            return None
+        obj = self.payload.get("object")
+        raw = self.payload.get("provider_refund_id") or (obj.get("id") if isinstance(obj, dict) else None)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        # Legacy YooKassa notifications used this stable, canonical event key.
+        if self.provider == "yookassa":
+            parts = self.event_key.split(":")
+            if len(parts) == 4 and parts[:2] == ["yookassa", "refund"] and parts[-1] == "succeeded":
+                return parts[2] or None
+            return None
+        return self.event_key
+
     def normalized_payment_status(self) -> PaymentStatus:
         if self.payment_status is not None:
             return self.payment_status

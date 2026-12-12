@@ -286,6 +286,147 @@ Index(
     vpn_configurations.c.status,
 )
 
+vpn_expiry_states = Table(
+    "vpn_expiry_states",
+    metadata,
+    Column(
+        "vpn_configuration_id",
+        BigInteger,
+        ForeignKey(
+            "vpn_configurations.vpn_configuration_id",
+            onupdate="RESTRICT", ondelete="CASCADE",
+        ),
+        primary_key=True,
+    ),
+    Column(
+        "server_endpoint_id",
+        BigInteger,
+        ForeignKey(
+            "server_endpoints.server_endpoint_id",
+            onupdate="RESTRICT", ondelete="RESTRICT",
+        ),
+        nullable=False,
+    ),
+    Column("vpn_generation", Integer, nullable=False),
+    Column("expiry_revision", BigInteger, nullable=False, server_default=text("0")),
+    Column("desired_expires_at", DateTime(timezone=True)),
+    Column("observed_expires_at", DateTime(timezone=True)),
+    Column("observed_at", DateTime(timezone=True)),
+    Column("status", Text, nullable=False),
+    Column("last_error", Text),
+    Column(
+        "updated_at", DateTime(timezone=True), nullable=False,
+        server_default=func.current_timestamp(),
+    ),
+    CheckConstraint("vpn_generation > 0", name="generation_positive"),
+    CheckConstraint("expiry_revision >= 0", name="revision_non_negative"),
+    CheckConstraint(
+        "(observed_expires_at IS NULL) = (observed_at IS NULL)",
+        name="observation_pair",
+    ),
+    CheckConstraint(
+        """(status = 'no_access' AND desired_expires_at IS NULL)
+        OR (desired_expires_at IS NOT NULL AND (
+            (status = 'unknown' AND observed_at IS NULL)
+            OR (status = 'pending' AND expiry_revision > 0)
+            OR (observed_expires_at IS NOT NULL AND (
+                (status = 'confirmed' AND observed_expires_at = desired_expires_at)
+                OR (status = 'mismatch' AND observed_expires_at <> desired_expires_at)
+            ))
+        ))""",
+        name="status_consistent",
+    ),
+)
+
+vpn_expiry_tasks = Table(
+    "vpn_expiry_tasks",
+    metadata,
+    Column("vpn_expiry_task_id", BigInteger, Identity(always=True), primary_key=True),
+    Column(
+        "vpn_configuration_id",
+        BigInteger,
+        ForeignKey(
+            "vpn_configurations.vpn_configuration_id",
+            onupdate="RESTRICT", ondelete="CASCADE",
+        ),
+        nullable=False,
+    ),
+    Column(
+        "server_endpoint_id",
+        BigInteger,
+        ForeignKey(
+            "server_endpoints.server_endpoint_id",
+            onupdate="RESTRICT", ondelete="RESTRICT",
+        ),
+        nullable=False,
+    ),
+    Column("vpn_generation", Integer, nullable=False),
+    Column("expiry_revision", BigInteger, nullable=False),
+    Column("desired_expires_at", DateTime(timezone=True), nullable=False),
+    Column("event_key", Text, nullable=False),
+    Column("idempotency_key", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=text("'pending'")),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column(
+        "next_retry_at", DateTime(timezone=True), nullable=False,
+        server_default=func.current_timestamp(),
+    ),
+    Column("last_error", Text),
+    Column("lease_token", UUID(as_uuid=True)),
+    Column("lease_expires_at", DateTime(timezone=True)),
+    Column(
+        "created_at", DateTime(timezone=True), nullable=False,
+        server_default=func.current_timestamp(),
+    ),
+    Column(
+        "updated_at", DateTime(timezone=True), nullable=False,
+        server_default=func.current_timestamp(),
+    ),
+    Column("completed_at", DateTime(timezone=True)),
+    UniqueConstraint(
+        "vpn_configuration_id", "vpn_generation", "expiry_revision",
+        name="uq_vpn_expiry_tasks_revision",
+    ),
+    UniqueConstraint(
+        "vpn_configuration_id", "vpn_generation", "event_key",
+        name="uq_vpn_expiry_tasks_event",
+    ),
+    UniqueConstraint("idempotency_key", name="uq_vpn_expiry_tasks_idempotency_key"),
+    CheckConstraint("vpn_generation > 0", name="generation_positive"),
+    CheckConstraint("expiry_revision > 0", name="revision_positive"),
+    CheckConstraint("attempts >= 0", name="attempts_non_negative"),
+    CheckConstraint(
+        "btrim(event_key) <> '' AND btrim(idempotency_key) <> ''",
+        name="keys_not_blank",
+    ),
+    CheckConstraint(
+        "status IN ('pending', 'in_progress', 'succeeded', 'failed', 'cancelled')",
+        name="status",
+    ),
+    CheckConstraint(
+        "(status IN ('succeeded', 'failed', 'cancelled')) = (completed_at IS NOT NULL)",
+        name="completion",
+    ),
+    CheckConstraint(
+        """(status = 'in_progress' AND attempts > 0
+            AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+        OR (status <> 'in_progress' AND lease_token IS NULL AND lease_expires_at IS NULL)""",
+        name="lease",
+    ),
+)
+Index(
+    "idx_vpn_expiry_tasks_due",
+    vpn_expiry_tasks.c.next_retry_at,
+    vpn_expiry_tasks.c.vpn_expiry_task_id,
+    postgresql_where=text("status = 'pending'"),
+)
+Index(
+    "idx_vpn_expiry_tasks_stale",
+    vpn_expiry_tasks.c.lease_expires_at,
+    vpn_expiry_tasks.c.vpn_expiry_task_id,
+    postgresql_where=text("status = 'in_progress'"),
+)
+
 payment_orders = Table(
     "payment_orders",
     metadata,

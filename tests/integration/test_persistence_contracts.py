@@ -18,6 +18,8 @@ EXPECTED_TABLES = {
     "servers",
     "server_endpoints",
     "vpn_configurations",
+    "vpn_expiry_states",
+    "vpn_expiry_tasks",
     "payment_orders",
     "payment_attempts",
     "payment_events",

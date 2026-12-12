@@ -3,18 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from arq.connections import RedisSettings, create_pool
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from shop_bot.application.commands.recover_payment_events import recover_payment_events
 from shop_bot.application.job_names import JobName
@@ -34,7 +32,7 @@ from shop_bot.domain.vpn.builder import VlessUriBuilder
 from shop_bot.infrastructure.messaging.arq_queue import ArqJobQueue
 from shop_bot.infrastructure.persistence.repositories.maintenance import MaintenanceRepository
 from shop_bot.infrastructure.persistence.repositories.payments import PaymentRepository
-from shop_bot.infrastructure.persistence.sqlalchemy.tables import metadata, node_status, nodes
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import node_status, nodes
 from shop_bot.infrastructure.persistence.sqlalchemy.uow import SqlAlchemyUnitOfWork
 
 DATABASE_URL = os.getenv("PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL")
@@ -43,22 +41,6 @@ pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.skipif(not DATABASE_URL, reason="set PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL"),
 ]
-
-
-@pytest_asyncio.fixture
-async def engine() -> AsyncIterator[AsyncEngine]:
-    assert DATABASE_URL
-    schema = f"acceptance_{uuid4().hex}"
-    db = create_async_engine(DATABASE_URL, connect_args={"server_settings": {"search_path": schema}})
-    try:
-        async with db.begin() as conn:
-            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-            await conn.run_sync(metadata.create_all)
-        yield db
-    finally:
-        async with db.begin() as conn:
-            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-        await db.dispose()
 
 
 async def _node(engine: AsyncEngine) -> int:

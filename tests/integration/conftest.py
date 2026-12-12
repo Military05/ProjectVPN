@@ -1,13 +1,35 @@
 """Synthetic data builders for tests using an isolated PostgreSQL engine."""
 from __future__ import annotations
 
+import os
+from collections.abc import AsyncIterator
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import metadata
 from shop_bot.infrastructure.persistence.sqlalchemy.uow import SqlAlchemyUnitOfWork
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    database_url = os.getenv("PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("set PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL")
+    schema = f"acceptance_{uuid4().hex}"
+    db = create_async_engine(database_url, connect_args={"server_settings": {"search_path": schema}})
+    try:
+        async with db.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await conn.run_sync(metadata.create_all)
+        yield db
+    finally:
+        async with db.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await db.dispose()
 
 
 @pytest.fixture

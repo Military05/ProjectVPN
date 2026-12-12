@@ -8,7 +8,7 @@ from shop_bot.application.job_names import JobName
 from shop_bot.domain.node_health import NodeHealthSnapshot
 from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading, UpdateClient
 from shop_bot.domain.payments.models import (
-    NormalizedWebhookEvent, PaymentIntent, RefundPage, VerifiedPaymentEvent,
+    NormalizedWebhookEvent, PaymentIntent, RefundObservation, RefundPage, VerifiedPaymentEvent,
 )
 
 
@@ -16,6 +16,8 @@ class PaymentGateway(Protocol):
     def invoice_fingerprint(self, order: Mapping[str, Any]) -> str | None: ...
 
     async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent: ...
+
+    async def read_refund(self, provider_refund_id: str) -> RefundObservation: ...
 
     async def list_refunds(
         self, *, provider_payment_id: str | None = None, cursor: str | None = None,

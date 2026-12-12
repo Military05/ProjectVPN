@@ -1,4 +1,5 @@
 from shop_bot.infrastructure.persistence.repositories.admin import AdminRepository
+from shop_bot.infrastructure.persistence.repositories.refunds import RefundRepository
 from shop_bot.infrastructure.persistence.repositories.payment_checks import PaymentCheckRepository
 from shop_bot.infrastructure.persistence.repositories.finance import FinanceRepository
 from shop_bot.infrastructure.persistence.repositories.audit import AuditRepository
@@ -14,6 +15,7 @@ from shop_bot.infrastructure.persistence.repositories.vpn_expiry import VpnExpir
 
 __all__ = [
     "AdminRepository",
+    "RefundRepository",
     "PaymentCheckRepository",
     "FinanceRepository",
     "AuditRepository",

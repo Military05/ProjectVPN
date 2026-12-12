@@ -5,6 +5,8 @@ class AuditEventName(StrEnum):
     SUBSCRIPTION_ACTIVATED = "subscription_activated"
     SUBSCRIPTION_ENDED = "subscription_ended"
     PAYMENT_MANUALLY_SETTLED = "payment_manually_settled"
+    REFUND_REQUEST_RECORDED = "refund_request_recorded"
+    REFUND_REQUEST_CHECKED = "refund_request_checked"
     PAYMENT_FAILED = "payment_failed"
     PAYMENT_EXPIRED = "payment_expired"
     PAYMENT_CANCELLED = "payment_cancelled"

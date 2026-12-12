@@ -11,7 +11,7 @@ from shop_bot.domain.repositories.interfaces import UnitOfWork
 
 async def record_payment(
     uow: UnitOfWork, event: VerifiedPaymentEvent, *, provider: str, now: datetime,
-    source: Literal["notification", "lookup", "refund_scan"], expected_attempt_id: int | None = None,
+    source: Literal["notification", "lookup", "refund_scan", "refund_check"], expected_attempt_id: int | None = None,
 ) -> int:
     if event.provider != provider or not event.event_key.strip():
         raise WebhookPayloadError("Payment provider or event reference mismatch")

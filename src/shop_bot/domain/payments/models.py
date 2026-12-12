@@ -44,6 +44,16 @@ class RefundPage:
     next_cursor: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RefundObservation:
+    provider_payment_id: str
+    provider_refund_id: str
+    status: Literal["pending", "succeeded", "canceled"]
+    amount_minor: int
+    currency: str
+    event: VerifiedPaymentEvent | None = None
+
+
 class LookupIssue(StrEnum):
     NOT_FOUND = "not_found"
     TEMPORARY = "temporary"

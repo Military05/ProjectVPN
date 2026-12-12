@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
@@ -10,6 +11,7 @@ from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_admin_token
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
+    RecordRefundRequest, RefundLookupRequest,
 )
 from shop_bot.schemas.bot import TariffResponse
 
@@ -93,6 +95,20 @@ async def list_payment_orders(
     rows = await container.applications.admin.list_payment_orders(limit=limit + 1, offset=offset)
     set_pagination_headers(response, limit=limit, offset=offset, has_more=len(rows) > limit)
     return rows[:limit]
+
+
+@router.post("/payment-orders/{payment_order_id}/refund-requests")
+async def register_refund_request(
+    payment_order_id: int, payload: RecordRefundRequest, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.refund_requests.register(order_id=payment_order_id, **payload.model_dump())
+
+
+@router.post("/refund-requests/{request_id}/check")
+async def check_refund_request(
+    request_id: UUID, payload: RefundLookupRequest, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.refund_requests.check(request_id=request_id, **payload.model_dump())
 
 
 @router.post("/payment-orders/{payment_order_id}/mark-paid")

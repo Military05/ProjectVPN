@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from shop_bot.domain.payments.models import (
-    LookupIssue, PaymentLookupError, NormalizedWebhookEvent, PaymentIntent, RefundPage, VerifiedPaymentEvent,
+    LookupIssue, PaymentLookupError, NormalizedWebhookEvent, PaymentIntent, RefundObservation, RefundPage, VerifiedPaymentEvent,
 )
 
 
@@ -17,6 +17,9 @@ class PaymentAdapter(ABC):
         return None
 
     async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent:
+        raise PaymentLookupError(LookupIssue.UNSUPPORTED)
+
+    async def read_refund(self, provider_refund_id: str) -> RefundObservation:
         raise PaymentLookupError(LookupIssue.UNSUPPORTED)
 
     async def list_refunds(

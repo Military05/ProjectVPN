@@ -20,6 +20,8 @@ def test_required_tables_exist_in_metadata() -> None:
         "payment_cases",
         "payment_checks",
         "payment_check_requests",
+        "payment_refund_scans",
+        "payment_refund_requests",
         "payment_events",
         "provider_transactions",
         "webhook_inbox",

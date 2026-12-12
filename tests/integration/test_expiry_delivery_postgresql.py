@@ -598,3 +598,26 @@ async def test_two_workers_share_fixed_budgets_even_across_a_clock_rollback(issu
     assert not await take(now, False)
     assert not await take(now, True)
     assert await take(now + timedelta(minutes=1), True)
+
+
+@pytest.mark.parametrize("issued", [False, True], indirect=True, ids=["direct", "node"])
+async def test_refund_second_of_three_periods_shortens_panel_and_preserves_third(issued):
+    shop = issued
+    second = await shop.buy()
+    await shop.drain()
+    shop.clock.advance(seconds=1)
+    third = await shop.buy()
+    await shop.drain()
+    assert (await shop.state()).desired_expires_at == START + 3 * MONTH
+    shop.clock.advance(seconds=1)
+    await shop.refund(second)
+    await shop.drain()
+    assert (await shop.state()).desired_expires_at == START + MONTH
+    assert (await shop.state()).observed_expires_at == (START + MONTH).replace(microsecond=123000)
+    assert (await shop.dashboard()).subscription.access_until == START + MONTH
+    async with shop.container.uow() as uow:
+        for paid, expected in [(shop.first, True), (second, False), (third, True)]:
+            period = await uow.subscriptions.get_period_by_payment_order_id(paid["payment_order_id"])
+            assert period.is_paid is expected
+    shop.clock.now = START + 2 * MONTH
+    assert (await shop.dashboard()).subscription.access_until == START + 3 * MONTH

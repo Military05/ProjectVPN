@@ -105,8 +105,11 @@ class FinanceCases:
 
 
 class Uow:
+    async def match(self, *args, **kwargs): return None
+
     def __init__(self, payments: Payments, subs: Subs, vpn: Vpn, audit: Audit):
         self.finance = FinanceCases()
+        self.refunds = self
         self.payments, self.subscriptions, self.vpn, self.audit = payments, subs, vpn, audit
     async def __aenter__(self): return self
     async def __aexit__(self, *args: Any): return None

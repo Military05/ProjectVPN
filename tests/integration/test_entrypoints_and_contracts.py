@@ -29,6 +29,8 @@ API_CONTRACT = {
     ("GET", "/admin/subscriptions"),
     ("GET", "/admin/vpn-configurations"),
     ("GET", "/admin/payment-orders"),
+    ("POST", "/admin/payment-orders/{payment_order_id}/refund-requests"),
+    ("POST", "/admin/refund-requests/{request_id}/check"),
     ("POST", "/admin/payment-orders/{payment_order_id}/mark-paid"),
     ("POST", "/admin/subscriptions/{subscription_id}/provision"),
     ("POST", "/admin/vpn-configurations/{vpn_configuration_id}/revoke"),

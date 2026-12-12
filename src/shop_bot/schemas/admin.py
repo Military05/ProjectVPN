@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from shop_bot.domain.errors import DomainValidationError
 from shop_bot.domain.vpn.validation import validate_vless_endpoint
+
+
+class RefundLookupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    operator: str = Field(min_length=1, max_length=80)
+    provider_refund_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+
+
+class RecordRefundRequest(RefundLookupRequest):
+    request_id: UUID
+    amount_minor: int = Field(gt=0, lt=2**63, strict=True)
+    reason: str = Field(min_length=3, max_length=300)
 
 
 class ExpiryActionRequest(BaseModel):

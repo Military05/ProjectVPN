@@ -25,6 +25,8 @@ from shop_bot.application.use_cases import (
     SyncNodeStatus,
 )
 from shop_bot.application.use_cases.check_order import CheckOrder
+from shop_bot.application.use_cases.scan_refunds import ScanRefunds
+from shop_bot.application.use_cases.refund_requests import RefundRequests
 from shop_bot.application.use_cases.reconcile_payments import ReconcilePayments
 from shop_bot.application.use_cases.reconcile_vpn_expiry import ReconcileVpnExpiry
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
@@ -47,6 +49,8 @@ class ApplicationServices:
     process_payment: ProcessPayment
     reconcile_payments: ReconcilePayments
     check_order: CheckOrder
+    scan_refunds: ScanRefunds
+    refund_requests: RefundRequests
     provision_vpn: ProvisionVpn
     revoke_vpn: RevokeVpn
     dispatch_node_task: DispatchNodeTask
@@ -170,6 +174,14 @@ def _build_application_services(
             sync_status=sync_node_status,
         ),
         create_payment=create_payment,
+        refund_requests=RefundRequests(
+            uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue, clock=utcnow,
+            enabled=settings.payment_refund_scan_enabled or settings.payment_reconciliation_enabled,
+        ),
+        scan_refunds=ScanRefunds(
+            uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue, clock=utcnow,
+            enabled=settings.payment_refund_scan_enabled, timeout=settings.request_timeout_seconds,
+        ),
         check_order=CheckOrder(
             uow_factory=uow_factory, job_queue=job_queue, clock=utcnow,
             enabled=settings.payment_reconciliation_enabled, support_username=settings.bot_support_username,

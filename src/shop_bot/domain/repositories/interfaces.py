@@ -134,6 +134,24 @@ class PaymentCheckRepository(Protocol):
     ) -> bool: ...
 
 
+class RefundRepository(Protocol):
+    async def has_effect(
+        self, provider: str, refund_id: str, *, attempt_id: int, amount_minor: int, currency: str,
+    ) -> bool: ...
+    async def claim_scan(self, provider: str, *, now: datetime, lease_seconds: int) -> Row | None: ...
+    async def get_scan(self, provider: str) -> Row | None: ...
+    async def finish_scan(
+        self, row: Row, *, now: datetime, cursor: str | None = None, issue: str | None = None,
+    ) -> None: ...
+    async def get_request(self, request_id: UUID, *, lock: bool = False) -> Row | None: ...
+    async def add_request(self, values: Row) -> Row: ...
+    async def change_request(self, request_id: UUID, **values: Any) -> Row: ...
+    async def match(
+        self, provider: str, refund_id: str, *, attempt_id: int, amount_minor: int, currency: str,
+        event_id: int, now: datetime,
+    ) -> str | None: ...
+
+
 class PaymentRepository(Protocol):
     async def get_order_entity(
         self,
@@ -593,6 +611,7 @@ class UnitOfWork(Protocol):
     subscriptions: SubscriptionRepository
     finance: FinanceRepository
     checks: PaymentCheckRepository
+    refunds: RefundRepository
     payments: PaymentRepository
     servers: ServerRepository
     vpn: VpnRepository

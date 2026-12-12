@@ -14,7 +14,7 @@ import httpx
 from shop_bot.core.config import Settings
 from shop_bot.core.exceptions import WebhookAuthenticationError, WebhookPayloadError
 from shop_bot.domain.payments.models import (
-    LookupIssue, PaymentIntent, PaymentLookupError, PaymentStatus, RefundPage, VerifiedPaymentEvent,
+    LookupIssue, PaymentIntent, PaymentLookupError, PaymentStatus, RefundObservation, RefundPage, VerifiedPaymentEvent,
 )
 from shop_bot.infrastructure.payments.base import PaymentAdapter
 
@@ -108,6 +108,27 @@ class YooKassaAdapter(PaymentAdapter):
             raise PaymentLookupError(LookupIssue.WRONG_ID)
         try:
             return self._normalize_payment(obj)
+        except WebhookPayloadError as exc:
+            raise PaymentLookupError(LookupIssue.INVALID) from exc
+
+    async def read_refund(self, provider_refund_id: str) -> RefundObservation:
+        refund_id = self._object_id(provider_refund_id)
+        obj = await self._fetch(f"refunds/{refund_id}")
+        if obj.get("id") != refund_id:
+            raise PaymentLookupError(LookupIssue.WRONG_ID)
+        status, amount = obj.get("status"), obj.get("amount")
+        if status not in ("pending", "succeeded", "canceled") or not isinstance(amount, dict):
+            raise PaymentLookupError(LookupIssue.INVALID)
+        try:
+            value = self._money_to_minor(amount.get("value"))
+            currency = self._optional_currency(amount.get("currency"))
+            if not value or not currency:
+                raise PaymentLookupError(LookupIssue.INVALID)
+            return RefundObservation(
+                provider_payment_id=self._object_id(obj.get("payment_id")), provider_refund_id=refund_id,
+                amount_minor=value, currency=currency, status=status,
+                event=self._normalize_refund(obj) if status == "succeeded" else None,
+            )
         except WebhookPayloadError as exc:
             raise PaymentLookupError(LookupIssue.INVALID) from exc
 

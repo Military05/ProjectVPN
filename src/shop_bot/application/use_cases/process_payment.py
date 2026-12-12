@@ -139,6 +139,14 @@ class ProcessPayment:
         )
         if ledger == LedgerResult.CONFLICT:
             return await self._reject_paid_event(uow, event, now, "provider_refund_id")
+        matched = await uow.refunds.match(
+            event.provider, event.refund_id, attempt_id=int(attempt.id), amount_minor=event.amount_minor,
+            currency=event.currency, event_id=int(event.id), now=now,
+        )
+        if matched == "mismatch":
+            await self._report(uow, event, now, "refund_request_mismatch", ["provider_refund_id", "amount_minor"])
+        elif matched:
+            await uow.finance.resolve(f"refund_request:{matched}", now=now, reason="refund_verified")
         if ledger == LedgerResult.DUPLICATE:
             return await self._ignore_event(uow, event, now)
         cumulative = await self._refunded(uow, order, attempt)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -29,11 +30,13 @@ from shop_bot.application.commands.revoke_vpn_configuration import revoke_vpn_co
 from shop_bot.application.commands.sync_expired_subscriptions import sync_expired_subscriptions
 from shop_bot.application.commands.sync_node_status import sync_node_status
 from shop_bot.application.job_names import JobName
+from shop_bot.application.operation_result import OperationResult, OperationState
 from shop_bot.bootstrap.container import build_container
 from shop_bot.core.config import get_settings
 from shop_bot.infrastructure.persistence.sqlalchemy.schema import assert_schema_at_head
 
 
+logger = logging.getLogger(__name__)
 STARTUP_RECOVERY_LIMIT = 100
 LEGACY_PUBLISH_OUTBOX_JOB_NAME = "publish_outbox"
 
@@ -72,32 +75,42 @@ async def shutdown(ctx: dict) -> None:
     await ctx["container"].close()
 
 
+def _legacy_response(job: JobName, payload: Mapping[str, Any]) -> dict[str, Any]:
+    result = OperationResult.from_response(job, payload)
+    level = logging.WARNING if result.state is OperationState.NEEDS_REVIEW else logging.INFO
+    logger.log(level, "operation_result job=%s state=%s", result.job, result.state)
+    return result.as_legacy()
+
+
 async def process_payment_event_job(ctx: dict, payment_event_id: int) -> dict:
-    return dict(await process_payment_event(ctx["container"], payment_event_id=payment_event_id))
+    response = await process_payment_event(ctx["container"], payment_event_id=payment_event_id)
+    return _legacy_response(JobName.PROCESS_PAYMENT_EVENT, response)
 
 
 async def provision_subscription_job(ctx: dict, subscription_id: int) -> dict:
-    return dict(await provision_vpn_configuration(ctx["container"], subscription_id=subscription_id))
+    response = await provision_vpn_configuration(ctx["container"], subscription_id=subscription_id)
+    return _legacy_response(JobName.PROVISION_SUBSCRIPTION, response)
 
 
 async def revoke_vpn_configuration_job(
     ctx: dict, vpn_configuration_id: int, reason: str = "expiration"
 ) -> dict:
-    return dict(
-        await revoke_vpn_configuration(
-            ctx["container"],
-            vpn_configuration_id=vpn_configuration_id,
-            reason=reason,
-        )
+    response = await revoke_vpn_configuration(
+        ctx["container"],
+        vpn_configuration_id=vpn_configuration_id,
+        reason=reason,
     )
+    return _legacy_response(JobName.REVOKE_VPN_CONFIGURATION, response)
 
 
 async def dispatch_node_task_job(ctx: dict, node_task_id: int) -> dict:
-    return dict(await dispatch_node_task(ctx["container"], node_task_id=node_task_id))
+    response = await dispatch_node_task(ctx["container"], node_task_id=node_task_id)
+    return _legacy_response(JobName.DISPATCH_NODE_TASK, response)
 
 
 async def dispatch_panel_provision_task_job(ctx: dict, panel_task_id: int) -> dict:
-    return dict(await dispatch_panel_provision_task(ctx["container"], panel_task_id=panel_task_id))
+    response = await dispatch_panel_provision_task(ctx["container"], panel_task_id=panel_task_id)
+    return _legacy_response(JobName.DISPATCH_PANEL_PROVISION_TASK, response)
 
 
 async def dispatch_due_panel_provision_tasks_job(ctx: dict) -> dict:
@@ -109,11 +122,10 @@ async def recover_stale_panel_provision_tasks_job(ctx: dict) -> dict:
 
 
 async def dispatch_panel_revoke_task_job(ctx: dict, panel_revoke_task_id: int) -> dict:
-    return dict(
-        await dispatch_panel_revoke_task(
-            ctx["container"], panel_revoke_task_id=panel_revoke_task_id
-        )
+    response = await dispatch_panel_revoke_task(
+        ctx["container"], panel_revoke_task_id=panel_revoke_task_id
     )
+    return _legacy_response(JobName.DISPATCH_PANEL_REVOKE_TASK, response)
 
 
 async def dispatch_due_panel_revoke_tasks_job(ctx: dict) -> dict:

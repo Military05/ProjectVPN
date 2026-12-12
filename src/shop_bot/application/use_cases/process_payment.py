@@ -334,6 +334,7 @@ class ProcessPayment:
         )
         if ledger == LedgerResult.CONFLICT:
             return await self._reject_paid_event(uow, event, now, "provider_payment_id")
+        await uow.finance.resolve(f"check:{order.id}", now=now, reason="payment_verified")
         if ledger == LedgerResult.DUPLICATE:
             event.mark_processed(now)
             await uow.payments.save_event_entity(event)
@@ -408,6 +409,7 @@ class ProcessPayment:
                 await uow.payments.save_attempt_entity(attempt)
         if order.apply_external_status(status, now):
             await uow.payments.save_order_entity(order)
+            await uow.finance.resolve(f"check:{order.id}", now=now, reason="final_status_verified")
         await uow.audit.append(
             event_name=AuditEventName(f"payment_{status}"),
             aggregate_type=AuditAggregateType.PAYMENT_ORDER,

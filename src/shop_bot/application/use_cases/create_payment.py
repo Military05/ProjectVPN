@@ -5,7 +5,9 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
-from shop_bot.application.ports import PaymentGatewayRegistry, UnitOfWorkFactory
+from shop_bot.application.delivery import notify_committed
+from shop_bot.application.job_names import JobName
+from shop_bot.application.ports import JobQueue, PaymentGatewayRegistry, UnitOfWorkFactory
 from shop_bot.core.exceptions import ConflictError, NotFoundError, ValidationError
 from shop_bot.domain.entities.payment import PaymentAttempt, PaymentOrder, PaymentStatus
 from shop_bot.domain.payments.models import PaymentIntent
@@ -28,6 +30,7 @@ class CreatePayment:
     return_url: str
     creation_lease_seconds: int = 30
     clock: Callable[[], datetime] | None = None
+    job_queue: JobQueue | None = None
 
     async def execute(
         self,
@@ -51,6 +54,10 @@ class CreatePayment:
         if not prepared.owns_creation_claim:
             return self._response(prepared.order, prepared.tariff_name, prepared.attempt)
 
+        attempt = await self.send_claim(prepared)
+        return self._response(prepared.order, prepared.tariff_name, attempt)
+
+    async def send_claim(self, prepared: PreparedPaymentOrder) -> PaymentAttempt:
         token = prepared.creation_lease_token
         if token is None:
             raise RuntimeError("Owned payment creation claim has no lease token")
@@ -68,13 +75,27 @@ class CreatePayment:
                 exc.add_note(f"Failed to persist payment creation failure: {type(cleanup_exc).__name__}")
             raise
 
-        attempt = await self._finalize_owned_claim(
+        return await self._finalize_owned_claim(
             order=prepared.order,
             payment_attempt_id=prepared.attempt.id,
             lease_token=token,
             intent=intent,
         )
-        return self._response(prepared.order, prepared.tariff_name, attempt)
+
+    def can_replay(self, order: PaymentOrder, attempt: PaymentAttempt, now: datetime) -> bool:
+        if order.provider != "yookassa" or attempt.provider != order.provider or attempt.provider_payment_id:
+            return False
+        if order.status != PaymentStatus.PENDING or attempt.status not in {PaymentStatus.CREATED, PaymentStatus.FAILED}:
+            return False
+        try:
+            started = datetime.fromisoformat(attempt.payload["first_request_at"])
+            elapsed = now - started
+        except (ValueError, KeyError, TypeError):
+            return False
+        if not timedelta(0) <= elapsed < timedelta(hours=23):
+            return False
+        fingerprint = self.payment_registry.get(order.provider).invoice_fingerprint(self._gateway_order(order))
+        return fingerprint is not None and fingerprint == attempt.payload.get("request_fingerprint")
 
     async def _prepare_order(
         self,
@@ -124,10 +145,20 @@ class CreatePayment:
 
             now = self._now()
             attempt = await uow.payments.get_latest_attempt_entity(order.id)
+            proof: dict[str, Any] = {}
             if attempt is not None:
-                if attempt.status is PaymentStatus.CREATED:
-                    if attempt.creation_claim_is_active(now):
+                if order.status != PaymentStatus.PENDING or attempt.creation_claim_is_active(now):
+                    return PreparedPaymentOrder(order, tariff.name, attempt, False)
+                if provider == "yookassa" and not attempt.provider_payment_id:
+                    if not self.can_replay(order, attempt, now):
+                        await uow.finance.report(
+                            key=f"check:{order.id}", kind="invoice_uncertain", provider=provider,
+                            now=now, order_id=order.id, attempt_id=attempt.id,
+                            details={"reason": "unverified_replay"},
+                        )
                         return PreparedPaymentOrder(order, tariff.name, attempt, False)
+                    proof = {key: attempt.payload[key] for key in ("first_request_at", "request_fingerprint")}
+                if attempt.status is PaymentStatus.CREATED:
                     attempt.fail_creation(now=now, diagnostic="creation_claim_abandoned")
                     await uow.payments.save_attempt_entity(attempt)
                 elif not (
@@ -136,13 +167,20 @@ class CreatePayment:
                 ):
                     return PreparedPaymentOrder(order, tariff.name, attempt, False)
 
+            if order.status != PaymentStatus.PENDING:
+                raise ConflictError("Closed order has no invoice")
+            if provider == "yookassa" and attempt is None:
+                proof = {
+                    "first_request_at": now.isoformat(),
+                    "request_fingerprint": self.payment_registry.get(provider).invoice_fingerprint(self._gateway_order(order)),
+                }
             token = uuid4()
             claim = PaymentAttempt(
                 id=None,
                 payment_order_id=order.id,
                 provider=order.provider,
                 status=PaymentStatus.CREATED,
-                payload={"creation_state": "claimed"},
+                payload={"creation_state": "claimed", **proof},
             )
             claim.claim_creation(
                 now=now,
@@ -150,6 +188,11 @@ class CreatePayment:
                 lease_token=token,
             )
             claim = await uow.payments.add_attempt_entity(claim)
+            if provider == "yookassa":
+                assert claim.id is not None
+                await uow.checks.schedule(
+                    order.id, claim.id, now=now, due=now + timedelta(seconds=self.creation_lease_seconds),
+                )
             return PreparedPaymentOrder(order, tariff.name, claim, True, token)
 
     async def _finalize_owned_claim(
@@ -162,7 +205,11 @@ class CreatePayment:
     ) -> PaymentAttempt:
         if payment_attempt_id is None or order.id is None:
             raise RuntimeError("Payment creation claim must be persisted before finalization")
+        if intent.provider != order.provider or not intent.provider_payment_id:
+            raise ConflictError("Unexpected provider invoice")
+        waiting: list[int] = []
         async with self.uow_factory() as uow:
+            await uow.payments.get_order_entity(order.id, for_update=True)
             attempt = await uow.payments.get_attempt_entity(payment_attempt_id, for_update=True)
             if attempt is None:
                 raise RuntimeError("Payment creation claim disappeared before finalization")
@@ -192,7 +239,12 @@ class CreatePayment:
                 currency=order.amount.currency,
                 payload=intent.payload,
             )
-            return attempt
+            if self.job_queue is not None:
+                waiting = await uow.payments.awaiting_link(order.provider, intent.provider_payment_id)
+        if self.job_queue is not None:
+            for event_id in waiting:
+                await notify_committed(self.job_queue, JobName.PROCESS_PAYMENT_EVENT, event_id)
+        return attempt
 
     async def _fail_owned_claim(self, payment_attempt_id: int | None, lease_token: UUID) -> None:
         if payment_attempt_id is None:

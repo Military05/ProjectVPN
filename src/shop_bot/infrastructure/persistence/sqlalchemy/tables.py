@@ -976,3 +976,28 @@ Index("idx_payment_cases_due", payment_cases.c.due_at, payment_cases.c.payment_c
       postgresql_where=text("status <> 'closed' AND notified_at IS NULL"))
 Index("idx_payment_events_unmatched", payment_events.c.provider, payment_events.c.provider_payment_id,
       postgresql_where=text("status = 'processing' AND payment_attempt_id IS NULL"))
+
+
+payment_checks = Table(
+    "payment_checks",
+    metadata,
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="CASCADE"), primary_key=True),
+    Column("payment_attempt_id", BigInteger, ForeignKey("payment_attempts.payment_attempt_id", ondelete="CASCADE"), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("last_checked_at", DateTime(timezone=True)),
+    Column("next_check_at", DateTime(timezone=True)),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("last_reason", Text, nullable=False, server_default=text("'scheduled'")),
+    Column("status", Text, nullable=False, server_default=text("'waiting'")),
+    Column("lease_token", UUID(as_uuid=True)),
+    Column("lease_expires_at", DateTime(timezone=True)),
+    Column("requested_at", DateTime(timezone=True)),
+    Column("requested_by", Text),
+    CheckConstraint("status IN ('waiting','running','done','review')", name="check_status"),
+    CheckConstraint("attempts >= 0", name="attempts_nonnegative"),
+    CheckConstraint("(status IN ('waiting','running')) = (next_check_at IS NOT NULL)", name="check_due"),
+    CheckConstraint("(status = 'running') = (lease_token IS NOT NULL) AND (lease_token IS NULL) = (lease_expires_at IS NULL)", name="check_owner"),
+)
+Index("idx_payment_checks_due", payment_checks.c.next_check_at, payment_checks.c.payment_order_id,
+      postgresql_where=text("status IN ('waiting','running')"))
+Index("idx_payment_checks_leases", payment_checks.c.lease_expires_at, postgresql_where=text("status = 'running'"))

@@ -81,6 +81,7 @@ class PaymentLab:
                 payment_order_id=self.order, provider="yookassa", provider_payment_id=payment_id,
                 status="pending", payment_url=None, payload={},
             )
+            await uow.checks.schedule(self.order, row["payment_attempt_id"], now=self.clock(), due=self.clock())
             return row["payment_attempt_id"]
 
     async def rows(self, query, **params):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from base64 import b64encode
@@ -24,18 +25,27 @@ class YooKassaAdapter(PaymentAdapter):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    async def create_payment(self, *, order: Mapping[str, Any], return_url: str) -> PaymentIntent:
-        del return_url
-        if not self.settings.yookassa_shop_id or not self.settings.yookassa_secret_key:
-            raise RuntimeError("YooKassa credentials are not configured")
+    def _invoice(self, order: Mapping[str, Any]) -> dict[str, Any]:
         amount = Decimal(order["amount_minor"]) / Decimal("100")
-        payload = {
+        return {
             "amount": {"value": f"{amount:.2f}", "currency": order["currency"]},
             "capture": True,
             "confirmation": {"type": "redirect", "return_url": str(self.settings.yookassa_return_url)},
             "description": f"Subscription order {order['payment_order_id']}",
             "metadata": {"payment_order_id": int(order["payment_order_id"]), "provider": self.provider},
         }
+
+    def invoice_fingerprint(self, order: Mapping[str, Any]) -> str | None:
+        if not self.settings.yookassa_shop_id or not self.settings.yookassa_secret_key:
+            return None
+        obj = ["POST /v3/payments", self.settings.yookassa_shop_id, order["idempotency_key"], self._invoice(order)]
+        return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    async def create_payment(self, *, order: Mapping[str, Any], return_url: str) -> PaymentIntent:
+        del return_url
+        if not self.settings.yookassa_shop_id or not self.settings.yookassa_secret_key:
+            raise RuntimeError("YooKassa credentials are not configured")
+        payload = self._invoice(order)
         async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
             response = await client.post(
                 "https://api.yookassa.ru/v3/payments",

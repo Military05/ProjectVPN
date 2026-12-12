@@ -119,6 +119,17 @@ class FinanceRepository(Protocol):
     async def resolve(self, key: str, *, now: datetime, reason: str) -> None: ...
 
 
+class PaymentCheckRepository(Protocol):
+    async def schedule(self, order_id: int, attempt_id: int, *, now: datetime, due: datetime) -> None: ...
+    async def get(self, order_id: int, *, for_update: bool = False) -> Mapping[str, Any] | None: ...
+    async def claim(
+        self, *, now: datetime, limit: int, lease_seconds: int, order_id: int | None = None,
+    ) -> list[Mapping[str, Any]]: ...
+    async def finish(
+        self, order_id: int, token: UUID, *, now: datetime, status: str, reason: str, due: datetime | None,
+    ) -> bool: ...
+
+
 class PaymentRepository(Protocol):
     async def get_order_entity(
         self,
@@ -182,6 +193,7 @@ class PaymentRepository(Protocol):
 
     async def save_event_entity(self, event: PaymentEvent) -> None: ...
 
+    async def awaiting_link(self, provider: str, payment_id: str) -> list[int]: ...
     async def list_received_payment_event_ids(self, limit: int = 100) -> list[int]: ...
 
     async def save_webhook_inbox(
@@ -576,6 +588,7 @@ class UnitOfWork(Protocol):
     admin: AdminRepository
     subscriptions: SubscriptionRepository
     finance: FinanceRepository
+    checks: PaymentCheckRepository
     payments: PaymentRepository
     servers: ServerRepository
     vpn: VpnRepository

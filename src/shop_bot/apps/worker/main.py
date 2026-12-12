@@ -190,6 +190,10 @@ async def publish_outbox_job(ctx: dict) -> dict:
     return dict(await publish_outbox_events(ctx["container"]))
 
 
+async def reconcile_payments_job(ctx: dict, order_id: int | None = None) -> dict:
+    return await ctx["container"].applications.reconcile_payments.execute(order_id=order_id)
+
+
 async def recover_payment_events_job(ctx: dict) -> dict:
     return dict(await recover_payment_events(ctx["container"]))
 
@@ -245,6 +249,7 @@ class WorkerSettings:
         sync_expired_subscriptions_job,
         func(publish_outbox_job, name=LEGACY_PUBLISH_OUTBOX_JOB_NAME),
         recover_payment_events_job,
+        func(reconcile_payments_job, name=JobName.RECONCILE_PAYMENTS.value),
         retire_node_journal_records_job,
     ]
     on_startup = startup
@@ -254,6 +259,7 @@ class WorkerSettings:
     max_jobs = 10
     cron_jobs = [
         cron(recover_payment_events_job, minute=set(range(60))),
+        cron(reconcile_payments_job, minute=set(range(60)), second=5, run_at_startup=True),
         cron(retire_node_journal_records_job, minute=set(range(60))),
         cron(
             reconcile_subscriptions_job,

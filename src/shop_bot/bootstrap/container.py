@@ -24,6 +24,7 @@ from shop_bot.application.use_cases import (
     RevokeVpn,
     SyncNodeStatus,
 )
+from shop_bot.application.use_cases.reconcile_payments import ReconcilePayments
 from shop_bot.application.use_cases.reconcile_vpn_expiry import ReconcileVpnExpiry
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
 from shop_bot.core.config import Settings, get_settings
@@ -43,6 +44,7 @@ class ApplicationServices:
     create_payment: CreatePayment
     ingest_webhook: IngestWebhook
     process_payment: ProcessPayment
+    reconcile_payments: ReconcilePayments
     provision_vpn: ProvisionVpn
     revoke_vpn: RevokeVpn
     dispatch_node_task: DispatchNodeTask
@@ -135,6 +137,11 @@ def _build_application_services(
         max_attempts=settings.vpn_expiry_max_attempts,
         retry_seconds=settings.vpn_expiry_retry_seconds,
     )
+    create_payment = CreatePayment(
+        uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue,
+        default_provider=settings.payment_default_provider, return_url=str(settings.payment_return_url),
+        creation_lease_seconds=settings.payment_invoice_creation_lease_seconds, clock=utcnow,
+    )
     applications = ApplicationServices(
         sync_vpn_expiry=sync_expiry,
         reconcile_vpn_expiry=ReconcileVpnExpiry(
@@ -160,13 +167,11 @@ def _build_application_services(
             job_queue=job_queue,
             sync_status=sync_node_status,
         ),
-        create_payment=CreatePayment(
-            uow_factory=uow_factory,
-            payment_registry=payment_registry,
-            default_provider=settings.payment_default_provider,
-            return_url=str(settings.payment_return_url),
-            creation_lease_seconds=settings.payment_invoice_creation_lease_seconds,
-            clock=utcnow,
+        create_payment=create_payment,
+        reconcile_payments=ReconcilePayments(
+            uow_factory=uow_factory, create=create_payment, job_queue=job_queue, clock=utcnow,
+            enabled=settings.payment_reconciliation_enabled, replay_enabled=settings.payment_invoice_replay_enabled,
+            timeout=settings.request_timeout_seconds, max_attempts=settings.payment_check_max_attempts,
         ),
         ingest_webhook=IngestWebhook(
             uow_factory=uow_factory,

@@ -2,6 +2,7 @@ from enum import StrEnum
 
 
 class JobName(StrEnum):
+    RECONCILE_PAYMENTS = "reconcile_payments"
     PROCESS_PAYMENT_EVENT = "process_payment_event"
     PROVISION_SUBSCRIPTION = "provision_subscription"
     REVOKE_VPN_CONFIGURATION = "revoke_vpn_configuration"

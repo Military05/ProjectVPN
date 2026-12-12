@@ -214,6 +214,14 @@ class PaymentRepository:
         )
 
 
+    async def awaiting_link(self, provider: str, payment_id: str) -> list[int]:
+        c = payment_events.c
+        rows = await self.connection.scalars(select(c.payment_event_id).where(
+            c.provider == provider, c.provider_payment_id == payment_id, c.payment_attempt_id.is_(None),
+            c.status.in_(("received", "processing")),
+        ).order_by(c.payment_event_id).limit(100))
+        return list(rows)
+
     async def list_received_payment_event_ids(self, limit: int = 100) -> list[int]:
         result = await self.connection.execute(
             select(payment_events.c.payment_event_id)

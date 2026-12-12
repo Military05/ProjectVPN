@@ -632,3 +632,29 @@ async def test_0015_effects_survive_roundtrip_and_ambiguous_history_is_preserved
                 transaction_status="succeeded", payment_attempt_id=1,
             ) == 600
         _migrate("20261212_0014", database_url, action="downgrade", guard="Cannot downgrade 0015")
+
+
+async def test_0016_schedules_only_latest_open_attempt_and_guards_history() -> None:
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0015", database_url)
+        async with engine.connect() as conn:
+            for stmt in (
+                "INSERT INTO users (name_or_nick) VALUES ('customer')",
+                "INSERT INTO tariffs (tariff_name) VALUES ('month')",
+                """INSERT INTO payment_orders (user_id,tariff_id,provider,status,amount_minor,
+                       currency,requested_period_days,idempotency_key)
+                   VALUES (1,1,'yookassa','pending',1000,'RUB',30,'waiting'),
+                          (1,1,'yookassa','paid',1000,'RUB',30,'done')""",
+                """INSERT INTO payment_attempts (payment_order_id,provider,status,provider_payment_id)
+                   VALUES (1,'yookassa','failed',NULL),(1,'yookassa','pending','p1'),(2,'yookassa','paid','p2')""",
+            ):
+                await conn.exec_driver_sql(stmt)
+        _migrate("20261212_0016", database_url)
+        async with engine.connect() as conn:
+            rows = await conn.execute(text("SELECT payment_order_id,payment_attempt_id,status FROM payment_checks"))
+            assert rows.all() == [(1, 2, "waiting")]
+        _migrate("20261212_0015", database_url, action="downgrade")
+        _migrate("20261212_0016", database_url)
+        async with engine.connect() as conn:
+            await conn.exec_driver_sql("UPDATE payment_checks SET attempts=1,last_checked_at=now()")
+        _migrate("20261212_0015", database_url, action="downgrade", guard="Cannot downgrade 0016")

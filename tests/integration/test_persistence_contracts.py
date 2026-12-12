@@ -25,6 +25,7 @@ EXPECTED_TABLES = {
     "payment_attempts",
     "payment_effects",
     "payment_cases",
+    "payment_checks",
     "payment_events",
     "provider_transactions",
     "webhook_inbox",

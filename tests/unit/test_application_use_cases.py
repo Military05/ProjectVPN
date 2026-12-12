@@ -143,6 +143,9 @@ class FakeAuditRepository:
 
 
 class FinanceCases:
+    async def resolve(self, key, *, now, reason):
+        pass
+
     def __init__(self):
         self.items = []
 

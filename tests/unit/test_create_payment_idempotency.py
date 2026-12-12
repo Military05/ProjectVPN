@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -122,6 +124,7 @@ class FakeUow:
         self.users = users
         self.admin = admin
         self.payments = FakePayments(state, self)
+        self.checks = AsyncMock()
 
     async def __aenter__(self) -> "FakeUow":
         return self
@@ -143,6 +146,9 @@ class UowFactory:
 
 
 class Gateway:
+    def invoice_fingerprint(self, order):
+        return "stable"
+
     def __init__(self) -> None:
         self.calls = 0
         self.started = asyncio.Event()

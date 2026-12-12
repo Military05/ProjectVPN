@@ -13,6 +13,8 @@ from shop_bot.domain.payments.models import (
 
 
 class PaymentGateway(Protocol):
+    def invoice_fingerprint(self, order: Mapping[str, Any]) -> str | None: ...
+
     async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent: ...
 
     async def list_refunds(

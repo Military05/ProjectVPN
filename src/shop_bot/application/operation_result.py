@@ -20,6 +20,7 @@ class OperationState(StrEnum):
 
 
 _CONFIRMED = {
+    JobName.RECONCILE_PAYMENTS: {"ok"},
     JobName.PROCESS_PAYMENT_EVENT: {"processed"},
     JobName.PROVISION_SUBSCRIPTION: {"active"},
     JobName.REVOKE_VPN_CONFIGURATION: {"revoked", "succeeded"},

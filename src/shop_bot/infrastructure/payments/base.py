@@ -13,6 +13,9 @@ from shop_bot.domain.payments.models import (
 class PaymentAdapter(ABC):
     provider: str
 
+    def invoice_fingerprint(self, order: Mapping[str, Any]) -> str | None:
+        return None
+
     async def read_payment(self, provider_payment_id: str) -> VerifiedPaymentEvent:
         raise PaymentLookupError(LookupIssue.UNSUPPORTED)
 

@@ -330,8 +330,12 @@ vpn_expiry_states = Table(
             (status = 'unknown' AND observed_at IS NULL)
             OR (status = 'pending' AND expiry_revision > 0)
             OR (observed_expires_at IS NOT NULL AND (
-                (status IN ('confirmed', 'recheck') AND observed_expires_at = desired_expires_at)
-                OR (status = 'mismatch' AND observed_expires_at <> desired_expires_at)
+                (status IN ('confirmed', 'recheck') AND (
+                    observed_expires_at = desired_expires_at
+                    OR observed_expires_at = date_trunc('milliseconds', desired_expires_at)))
+                OR (status = 'mismatch' AND NOT (
+                    observed_expires_at = desired_expires_at
+                    OR observed_expires_at = date_trunc('milliseconds', desired_expires_at)))
             ))
         ))""",
         name="status_consistent",
@@ -383,6 +387,12 @@ vpn_expiry_tasks = Table(
         server_default=func.current_timestamp(),
     ),
     Column("completed_at", DateTime(timezone=True)),
+    Column("journal_node_id", BigInteger, ForeignKey("nodes.node_id", onupdate="RESTRICT", ondelete="RESTRICT")),
+    Column("journal_retired_at", DateTime(timezone=True)),
+    CheckConstraint(
+        "journal_retired_at IS NULL OR (journal_node_id IS NOT NULL AND status IN ('succeeded','failed','cancelled'))",
+        name="retirement",
+    ),
     UniqueConstraint(
         "vpn_configuration_id", "vpn_generation", "expiry_revision",
         name="uq_vpn_expiry_tasks_revision",
@@ -412,6 +422,13 @@ vpn_expiry_tasks = Table(
             AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
         OR (status <> 'in_progress' AND lease_token IS NULL AND lease_expires_at IS NULL)""",
         name="lease",
+    ),
+)
+Index(
+    "idx_vpn_expiry_tasks_retirement",
+    vpn_expiry_tasks.c.vpn_expiry_task_id,
+    postgresql_where=text(
+        "journal_node_id IS NOT NULL AND journal_retired_at IS NULL AND status IN ('succeeded','failed','cancelled')"
     ),
 )
 Index(

@@ -29,6 +29,7 @@ class DispatchPanelRevokeTask:
     retry_base_seconds: int
     lease_seconds: int
     clock: Callable[[], datetime]
+    check_expiry_lease: bool = False
 
     async def execute(self, *, panel_revoke_task_id: int) -> dict[str, str | int]:
         prepared = await self._prepare(panel_revoke_task_id)
@@ -74,6 +75,9 @@ class DispatchPanelRevokeTask:
                 return {"status": str(task.status), "panel_revoke_task_id": task_id}
             if not task.can_dispatch(now):
                 return {"status": str(task.status), "panel_revoke_task_id": task_id}
+            if self.check_expiry_lease and await uow.expiry.busy(task.vpn_configuration_id, now=now):
+                # Revocation already fenced new claims by advancing the generation.
+                return {"status": "scheduled", "panel_revoke_task_id": task_id}
             attempt_no = task.start_attempt(
                 now=now,
                 lease_expires_at=now + timedelta(seconds=self.lease_seconds),

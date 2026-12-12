@@ -19,6 +19,9 @@ from shop_bot.application.commands.dispatch_panel_revoke_task import (
     dispatch_panel_revoke_task,
     recover_stale_panel_revoke_tasks,
 )
+from shop_bot.application.commands.dispatch_vpn_expiry import (
+    dispatch_due_vpn_expiry, dispatch_vpn_expiry, recover_stale_vpn_expiry,
+)
 from shop_bot.application.commands.process_payment_event import process_payment_event
 from shop_bot.application.commands.recover_stale_node_tasks import recover_stale_node_tasks
 from shop_bot.application.commands.recover_payment_events import recover_payment_events
@@ -68,6 +71,8 @@ async def run_startup_recovery(
         "due_panel_revoke_tasks": await dispatch_due_panel_revoke_tasks(
             container, limit=limit
         ),
+        "stale_vpn_expiry": await recover_stale_vpn_expiry(container, limit=limit),
+        "due_vpn_expiry": await dispatch_due_vpn_expiry(container, limit=limit),
     }
 
 
@@ -101,6 +106,23 @@ async def revoke_vpn_configuration_job(
         reason=reason,
     )
     return _legacy_response(JobName.REVOKE_VPN_CONFIGURATION, response)
+
+
+async def dispatch_vpn_expiry_job(ctx: dict, task_id: int) -> dict:
+    response = await dispatch_vpn_expiry(ctx["container"], task_id=task_id)
+    return _legacy_response(JobName.DISPATCH_VPN_EXPIRY, response)
+
+
+async def retire_vpn_expiry_journal_job(ctx: dict) -> dict:
+    return await ctx["container"].applications.retire_node_journal_records.execute(expiry=True)
+
+
+async def dispatch_due_vpn_expiry_job(ctx: dict) -> dict:
+    return dict(await dispatch_due_vpn_expiry(ctx["container"]))
+
+
+async def recover_stale_vpn_expiry_job(ctx: dict) -> dict:
+    return dict(await recover_stale_vpn_expiry(ctx["container"]))
 
 
 async def dispatch_node_task_job(ctx: dict, node_task_id: int) -> dict:
@@ -203,6 +225,10 @@ class WorkerSettings:
         func(dispatch_node_task_job, name=JobName.DISPATCH_NODE_TASK.value),
         func(dispatch_panel_provision_task_job, name=JobName.DISPATCH_PANEL_PROVISION_TASK.value),
         func(dispatch_panel_revoke_task_job, name=JobName.DISPATCH_PANEL_REVOKE_TASK.value),
+        func(dispatch_vpn_expiry_job, name=JobName.DISPATCH_VPN_EXPIRY.value),
+        retire_vpn_expiry_journal_job,
+        dispatch_due_vpn_expiry_job,
+        recover_stale_vpn_expiry_job,
         dispatch_due_node_tasks_job,
         dispatch_due_panel_provision_tasks_job,
         dispatch_due_panel_revoke_tasks_job,
@@ -233,6 +259,9 @@ class WorkerSettings:
             run_at_startup=True,
             **interval_cron_kwargs(settings.node_status_sync_interval_seconds),
         ),
+        cron(retire_vpn_expiry_journal_job, minute=set(range(60))),
+        cron(dispatch_due_vpn_expiry_job, minute=set(range(60))),
+        cron(recover_stale_vpn_expiry_job, minute=set(range(60))),
         cron(dispatch_due_node_tasks_job, minute=set(range(60))),
         cron(recover_stale_node_tasks_job, minute=set(range(60))),
         cron(dispatch_due_panel_provision_tasks_job, minute=set(range(60))),

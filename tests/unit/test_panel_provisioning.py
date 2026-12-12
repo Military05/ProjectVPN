@@ -701,8 +701,9 @@ async def test_stale_lease_recovery_requires_compensation_before_new_provision_a
     assert state.task.compensation_required is True
     assert state.task.status is PanelProvisionTaskStatus.PENDING
 
-    outcome = await use_case._finalize_provision_success(old)
+    outcome, expiry_id = await use_case._finalize_provision_success(old)
     assert outcome == "lease_lost"
+    assert expiry_id is None
     assert state.configuration.status is VpnConfigurationStatus.PROVISIONING
 
     await use_case.execute(panel_task_id=11)

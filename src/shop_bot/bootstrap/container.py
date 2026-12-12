@@ -24,6 +24,7 @@ from shop_bot.application.use_cases import (
     RevokeVpn,
     SyncNodeStatus,
 )
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
 from shop_bot.core.config import Settings, get_settings
 from shop_bot.core.time import utcnow
 from shop_bot.domain.services import SubscriptionPolicy, VpnProvisioningService
@@ -49,6 +50,7 @@ class ApplicationServices:
     reconcile_subscriptions: ReconcileSubscriptions
     retire_node_journal_records: RetireNodeJournalRecords
     sync_node_status: SyncNodeStatus
+    sync_vpn_expiry: SyncVpnExpiry
 
 
 @dataclass(slots=True)
@@ -121,9 +123,20 @@ def _build_application_services(
         xui_inbound_id=settings.xui_inbound_id,
         clock=utcnow,
     )
+    expiry_policy = ExpiryPolicy(
+        settings.vpn_expiry_mode, settings.vpn_expiry_direct, frozenset(settings.vpn_expiry_node_ids),
+    )
     applications = ApplicationServices(
+        sync_vpn_expiry=SyncVpnExpiry(
+            uow_factory=uow_factory, panel_gateway=panel_adapter, node_gateway=node_gateway,
+            job_queue=job_queue, clock=utcnow, policy=expiry_policy,
+            lease_seconds=settings.vpn_expiry_lease_seconds,
+            max_attempts=settings.vpn_expiry_max_attempts,
+            retry_seconds=settings.vpn_expiry_retry_seconds,
+        ),
         register_user=RegisterBotUser(uow_factory),
         admin=AdminOperations(
+            expiry_policy=expiry_policy,
             revoke_vpn=revoke_vpn,
             uow_factory=uow_factory,
             job_queue=job_queue,
@@ -152,6 +165,7 @@ def _build_application_services(
             clock=utcnow,
         ),
         process_payment=ProcessPayment(
+            expiry_policy=expiry_policy,
             uow_factory=uow_factory,
             activate_subscription=activate_subscription,
             job_queue=job_queue,
@@ -171,6 +185,7 @@ def _build_application_services(
         ),
         revoke_vpn=revoke_vpn,
         dispatch_node_task=DispatchNodeTask(
+            expiry_policy=expiry_policy,
             uow_factory=uow_factory,
             node_gateway=node_gateway,
             job_queue=job_queue,
@@ -181,6 +196,7 @@ def _build_application_services(
             node_unavailable_retry_seconds=settings.node_unavailable_retry_seconds,
         ),
         dispatch_panel_provision_task=DispatchPanelProvisionTask(
+            expiry_policy=expiry_policy,
             uow_factory=uow_factory,
             panel_gateway=panel_adapter,
             job_queue=job_queue,
@@ -189,6 +205,7 @@ def _build_application_services(
             clock=utcnow,
         ),
         dispatch_panel_revoke_task=DispatchPanelRevokeTask(
+            check_expiry_lease=True,
             uow_factory=uow_factory,
             panel_gateway=panel_adapter,
             job_queue=job_queue,
@@ -205,7 +222,10 @@ def _build_application_services(
         sync_node_status=sync_node_status,
     )
     queries = ApplicationQueries(
-        bot=BotQueryService(uow_factory=uow_factory, builder=VlessUriBuilder(), clock=utcnow),
+        bot=BotQueryService(
+            uow_factory=uow_factory, builder=VlessUriBuilder(), clock=utcnow,
+            expiry_policy=expiry_policy, support_username=settings.bot_support_username,
+        ),
         nodes=NodeQueryService(uow_factory=uow_factory),
     )
     return applications, queries

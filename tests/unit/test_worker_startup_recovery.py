@@ -16,6 +16,8 @@ RECOVERY_FUNCTIONS = (
     "dispatch_due_panel_provision_tasks",
     "recover_stale_panel_revoke_tasks",
     "dispatch_due_panel_revoke_tasks",
+    "recover_stale_vpn_expiry",
+    "dispatch_due_vpn_expiry",
 )
 
 
@@ -49,6 +51,8 @@ async def test_startup_recovery_runs_every_durable_queue_repair_with_one_limit(
         "due_panel_provision_tasks",
         "stale_panel_revoke_tasks",
         "due_panel_revoke_tasks",
+        "stale_vpn_expiry",
+        "due_vpn_expiry",
     }
 
 

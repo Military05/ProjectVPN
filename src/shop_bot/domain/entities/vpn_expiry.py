@@ -37,7 +37,7 @@ def _status(desired: datetime | None, observed: datetime | None) -> ExpiryStatus
         return ExpiryStatus.NO_ACCESS
     if observed is None:
         return ExpiryStatus.UNKNOWN
-    return ExpiryStatus.CONFIRMED if desired == observed else ExpiryStatus.MISMATCH
+    return ExpiryStatus.CONFIRMED if expiry_matches(desired, observed) else ExpiryStatus.MISMATCH
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +65,10 @@ class VpnExpiryState:
             if self.desired_expires_at is None or self.expiry_revision == 0:
                 raise DomainValidationError("Pending expiry requires a target and a revision")
         elif self.status == ExpiryStatus.RECHECK:
-            if self.desired_expires_at is None or self.desired_expires_at != self.observed_expires_at:
+            if (
+                self.desired_expires_at is None or self.observed_expires_at is None
+                or not expiry_matches(self.desired_expires_at, self.observed_expires_at)
+            ):
                 raise DomainValidationError("Recheck requires an earlier matching observation")
         elif self.status != _status(self.desired_expires_at, self.observed_expires_at):
             raise DomainValidationError("Expiry status disagrees with the stored dates")
@@ -101,13 +104,23 @@ class VpnExpiryState:
         at = as_utc(at)
         if self.updated_at is not None and at < self.updated_at:
             return self
-        if self.observed_at is not None and at <= self.observed_at:
+        # A fenced task may finish in the same clock tick as an earlier
+        # revision. Independent reads must advance the observation watermark.
+        if self.observed_at is not None and (
+            at < self.observed_at or (at == self.observed_at and self.status != ExpiryStatus.PENDING)
+        ):
             return self
         status = _status(self.desired_expires_at, expires_at)
         return replace(
             self, observed_expires_at=expires_at, observed_at=at, status=status,
             last_error="expiry_mismatch" if status == ExpiryStatus.MISMATCH else None,
         )
+
+    def require_read(self, reason: str) -> VpnExpiryState:
+        status = _status(self.desired_expires_at, self.observed_expires_at)
+        if status == ExpiryStatus.CONFIRMED:
+            status = ExpiryStatus.RECHECK
+        return replace(self.with_error(reason), status=status)
 
     def with_error(self, reason: str) -> VpnExpiryState:
         if not reason.strip():
@@ -142,6 +155,8 @@ class VpnExpiryTask:
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    journal_node_id: int | None = None
+    journal_retired_at: datetime | None = None
 
     def ready(self, now: datetime) -> bool:
         if self.status == ExpiryTaskStatus.PENDING:

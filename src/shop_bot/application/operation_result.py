@@ -23,6 +23,7 @@ _CONFIRMED = {
     JobName.PROCESS_PAYMENT_EVENT: {"processed"},
     JobName.PROVISION_SUBSCRIPTION: {"active"},
     JobName.REVOKE_VPN_CONFIGURATION: {"revoked", "succeeded"},
+    JobName.DISPATCH_VPN_EXPIRY: {"succeeded"},
     JobName.DISPATCH_NODE_TASK: {"succeeded", *PROVISION_SUCCESS_STATUSES, *REVOKE_SUCCESS_STATUSES},
     JobName.DISPATCH_PANEL_PROVISION_TASK: {"succeeded"},
     JobName.DISPATCH_PANEL_REVOKE_TASK: {"succeeded"},

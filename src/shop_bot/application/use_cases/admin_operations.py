@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
@@ -23,6 +24,7 @@ class AdminOperations:
     clock: Callable[[], datetime]
     activate_subscription: ActivateSubscription | None = None
     revoke_vpn: RevokeVpn | None = None
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
 
     async def list_tariffs(self) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
@@ -89,6 +91,9 @@ class AdminOperations:
             if activation.subscription.id is None or activation.period.id is None:
                 raise RuntimeError("Subscription activation was not persisted")
             subscription_id = int(activation.subscription.id)
+            expiry_task_id = await self.expiry_policy.plan_subscription(
+                uow, subscription_id, event_key=f"manual:{payment_order_id}", now=now,
+            )
             await uow.audit.append(
                 event_name=AuditEventName.SUBSCRIPTION_ACTIVATED,
                 aggregate_type=AuditAggregateType.SUBSCRIPTION,
@@ -107,6 +112,7 @@ class AdminOperations:
                 payload={"payment_order_id": int(order.id), "subscription_id": subscription_id},
             )
         await notify_committed(self.job_queue, JobName.PROVISION_SUBSCRIPTION, subscription_id)
+        await notify_expiry(self.job_queue, expiry_task_id)
         return {"payment_order_id": payment_order_id, "subscription_id": subscription_id, "status": "paid"}
 
     async def queue_provisioning(self, subscription_id: int) -> dict[str, int | str]:

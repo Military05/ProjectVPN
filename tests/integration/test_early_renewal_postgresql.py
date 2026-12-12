@@ -1,8 +1,8 @@
 """SUB-01. Exercise both issuance paths against a stateful, local panel model.
 
 The model stores only HTTP writes from the application. Its expiry decision is
-not a real network connectivity check. The acceptance assertions intentionally
-remain red on BASE-02 until the effective term is propagated end to end.
+independent of payment and dashboard state. The original SUB-01 assertions
+cover the defect reproduced before the expiry delivery worker existed.
 """
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import json
 import os
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -37,6 +36,7 @@ from shop_bot.infrastructure.messaging.arq_queue import ArqJobQueue
 from shop_bot.infrastructure.nodes import client as node_client
 from shop_bot.infrastructure.panel.adapter import XuiPanelAdapter
 from shop_bot.infrastructure.persistence.sqlalchemy.uow import SqlAlchemyUnitOfWork
+from expiry_lab import PanelModel, TELEGRAM_ID, _local_http, _seed
 
 pytestmark = [
     pytest.mark.postgresql,
@@ -48,79 +48,6 @@ START = datetime(2027, 1, 1, tzinfo=UTC)
 RENEW = datetime(2027, 1, 21, tzinfo=UTC)
 OLD_END = datetime(2027, 1, 31, tzinfo=UTC)
 NEW_END = datetime(2027, 3, 2, tzinfo=UTC)
-TELEGRAM_ID = 700000101
-
-
-class PanelModel:
-    """Capture expiryTime from the actual adapter, independently of PostgreSQL."""
-
-    def __init__(self, clock, delayed: bool) -> None:
-        self.clock = clock
-        self.clients = {}
-        self.writes = []
-        self.unexpected = []
-        self.pending = asyncio.Event()
-        self.release = asyncio.Event()
-        if not delayed:
-            self.release.set()
-
-    async def handle(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.host == "panel.invalid"
-        path = request.url.path
-        if request.method == "POST" and path == "/login":
-            return httpx.Response(200, json={"success": True})
-        if request.method == "GET" and path == "/panel/api/inbounds/get/1":
-            inbound = {"id": 1, "settings": {"clients": list(self.clients.values())}}
-            return httpx.Response(200, json={"success": True, "obj": inbound})
-        if request.method == "POST" and path == "/panel/api/inbounds/addClient":
-            payload = json.loads(request.content)
-            assert payload["id"] == 1
-            client, = json.loads(payload["settings"])["clients"]
-            assert client["id"] not in self.clients
-            self.clients[client["id"]] = client
-            self.writes.append({"time": self.clock(), "action": "create", **client})
-            self.pending.set()
-            await asyncio.wait_for(self.release.wait(), timeout=8)
-            return httpx.Response(200, json={"success": True})
-        if request.method == "POST" and path.startswith("/panel/api/inbounds/updateClient/"):
-            payload = json.loads(request.content)
-            assert payload["id"] == 1
-            client, = json.loads(payload["settings"])["clients"]
-            assert path.rsplit("/", 1)[-1] == client["id"]
-            original = self.clients[client["id"]]
-            assert client == {**original, "expiryTime": client["expiryTime"]}
-            assert client["expiryTime"] != original["expiryTime"]
-            self.clients[client["id"]] = client
-            self.writes.append({"time": self.clock(), "action": "update", **client})
-            return httpx.Response(200, json={"success": True})
-        self.unexpected.append(f"{request.method} {path}")
-        raise AssertionError(f"Unexpected panel operation {request.method} {path}")
-
-
-def _local_http(module, transport, monkeypatch) -> None:
-    # Patch just this module's transport. All requests stay in the test process.
-    client = partial(httpx.AsyncClient, transport=transport, trust_env=False)
-    monkeypatch.setattr(module, "httpx", SimpleNamespace(AsyncClient=client, HTTPStatusError=httpx.HTTPStatusError))
-
-
-async def _seed(engine, settings, via_agent, user_id):
-    async with SqlAlchemyUnitOfWork(engine) as uow:
-        assert await uow.users.claim_telegram_id_contact(user_id, TELEGRAM_ID)
-        tariff = await uow.admin.create_tariff("30 days", 9900, "RUB", 30, None)
-        server = await uow.servers.create_server("test", "example.invalid")
-        node_id = None
-        if via_agent:
-            node = await uow.nodes.create_node(
-                node_key=settings.node_agent_node_key, display_name="Test", api_base_url="https://agent.invalid",
-            )
-            node_id = node["node_id"]
-            await uow.nodes.create_credential(
-                node_id=node_id, key_id=settings.node_agent_key_id, shared_secret=settings.node_agent_shared_secret,
-            )
-        await uow.servers.create_server_endpoint(
-            server_id=server["server_id"], protocol="vless", port=443, node_id=node_id, local_inbound_id="1",
-        )
-        return tariff["tariff_id"]
 
 
 async def _observe(container, settings, panel, clock, stage):
@@ -154,6 +81,7 @@ async def _observe(container, settings, panel, clock, stage):
     clients = inbound["settings"]["clients"]
     expiry = datetime.fromtimestamp(clients[0]["expiryTime"] / 1000, UTC) if len(clients) == 1 else None
     return {
+        "expiry_sync": dashboard.expiry_sync.status if dashboard.expiry_sync else None,
         "stage": stage, "at": clock(), "periods": periods, "profiles": configs,
         "transactions": payments, "tasks": tasks, "client_count": len(clients),
         "panel_client": clients[0]["id"] if len(clients) == 1 else None,
@@ -178,6 +106,7 @@ async def test_early_renewal(
     overlap = timing != "active"
     settings = Settings(
         _env_file=None, app_env="dev", payment_default_provider="dummy", panel_mode="xui",
+        vpn_expiry_mode="repair", vpn_expiry_direct=not via_agent, vpn_expiry_node_ids=[1] if via_agent else [],
         node_agent_runtime_mode="xui", node_agent_inbound_id="1", node_agent_public_host="example.invalid",
         node_agent_shared_secret=uuid4().hex, node_agent_idempotency_db_path=str(tmp_path / "journal.sqlite"),
         xui_base_url="https://panel.invalid", xui_username="test", xui_password=uuid4().hex, xui_inbound_id=1,
@@ -319,6 +248,7 @@ async def test_early_renewal(
 
     assert not panel.unexpected
     _assert_renewal(snapshots, overlap)
+    assert [entry["action"] for entry in panel.writes] == ["create", "update"]
 
 
 def _assert_renewal(samples: dict, overlap: bool) -> None:
@@ -351,6 +281,7 @@ def _assert_renewal(samples: dict, overlap: bool) -> None:
         assert first["subscription_id"] == second["subscription_id"] == profile["subscription_id"]
         assert row["dashboard_profile_id"] == profile["vpn_configuration_id"]
         assert row["client_count"] == 1 and row["panel_client"] == str(profile["client_uuid"])
+        assert row["expiry_sync"] == "confirmed"
         if row["display_until"] != NEW_END or "02.03.2027" not in row["screen"]:
             failures.append(f"{stage} dashboard={row['display_until']}")
         if row["panel_until"] != NEW_END or not row["model_allows_access"]:

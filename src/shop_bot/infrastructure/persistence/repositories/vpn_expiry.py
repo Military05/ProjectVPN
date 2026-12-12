@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, Select, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -25,6 +25,7 @@ from shop_bot.infrastructure.persistence.sqlalchemy.mappers import (
     vpn_expiry_task_from_row,
 )
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
+    server_endpoints,
     vpn_configurations,
     vpn_expiry_states as states,
     vpn_expiry_tasks as tasks,
@@ -166,17 +167,34 @@ class VpnExpiryRepository:
         )
         return vpn_expiry_task_from_row(result.mappings().one())
 
-    async def list_due_task_ids(self, now: datetime, limit: int = 100) -> list[int]:
+    @staticmethod
+    def _delivery_ids(direct: bool, node_ids: frozenset[int] | None) -> Select:
+        query = select(tasks.c.vpn_expiry_task_id)
+        if node_ids is None:
+            return query
+        node_id = server_endpoints.c.node_id
+        permitted = node_id.in_(node_ids)
+        if direct:
+            permitted = permitted | node_id.is_(None)
+        return query.join(server_endpoints).where(permitted)
+
+    async def list_due_task_ids(
+        self, now: datetime, limit: int = 100, *, direct: bool = True,
+        node_ids: frozenset[int] | None = None,
+    ) -> list[int]:
         ids = await self.connection.scalars(
-            select(tasks.c.vpn_expiry_task_id)
+            self._delivery_ids(direct, node_ids)
             .where(tasks.c.status == "pending", tasks.c.next_retry_at <= now)
             .order_by(tasks.c.next_retry_at, tasks.c.vpn_expiry_task_id).limit(limit)
         )
         return list(ids)
 
-    async def list_stale_task_ids(self, now: datetime, limit: int = 100) -> list[int]:
+    async def list_stale_task_ids(
+        self, now: datetime, limit: int = 100, *, direct: bool = True,
+        node_ids: frozenset[int] | None = None,
+    ) -> list[int]:
         ids = await self.connection.scalars(
-            select(tasks.c.vpn_expiry_task_id)
+            self._delivery_ids(direct, node_ids)
             .where(tasks.c.status == "in_progress", tasks.c.lease_expires_at <= now)
             .order_by(tasks.c.lease_expires_at, tasks.c.vpn_expiry_task_id).limit(limit)
         )
@@ -225,6 +243,10 @@ class VpnExpiryRepository:
         task = await self._find_task(tasks.c.vpn_expiry_task_id == task_id, lock=True)
         if task is None or not task.ready(now) or await self._current(task, now) is None:
             return None
+        # _current holds the profile lock. A newer revision waits for the
+        # previous physical operation to return or lose its bounded lease.
+        if await self.busy(task.vpn_configuration_id, now=now):
+            return None
         result = await self.connection.execute(
             update(tasks).where(tasks.c.vpn_expiry_task_id == task_id).values(
                 status="in_progress", attempts=task.attempts + 1, updated_at=now,
@@ -232,6 +254,79 @@ class VpnExpiryRepository:
             ).returning(tasks)
         )
         return vpn_expiry_task_from_row(result.mappings().one())
+
+    async def busy(self, configuration_id: int, *, now: datetime) -> bool:
+        return bool(await self.connection.scalar(
+            select(tasks.c.vpn_expiry_task_id).where(
+                tasks.c.vpn_configuration_id == configuration_id, tasks.c.status == "in_progress",
+                tasks.c.lease_expires_at > now,
+            ).limit(1)
+        ))
+
+    async def fail(
+        self, task_id: int, *, lease_token: UUID, error: str, now: datetime,
+    ) -> bool:
+        task = await self._find_task(tasks.c.vpn_expiry_task_id == task_id, lock=True)
+        if task is None or not task.owned_by(lease_token, now):
+            return False
+        state = await self._current(task, now)
+        if state is None:
+            return False
+        await self._save(state.require_read(error), now)
+        await self._finish(task, now, ExpiryTaskStatus.FAILED, error)
+        return True
+
+    async def require_read(
+        self, snapshot: VpnExpiryState, *, reason: str, now: datetime,
+    ) -> bool:
+        profile = await self._lock_profile(snapshot.vpn_configuration_id)
+        if profile.status != "active" or profile.desired_state != "active":
+            return False
+        current = await self.get_state(snapshot.vpn_configuration_id)
+        if (
+            current != snapshot or current.status == ExpiryStatus.PENDING
+            or (current.updated_at and now < current.updated_at)
+        ):
+            return False
+        await self._save(current.require_read(reason), now)
+        return True
+
+    async def current_task(self, state: VpnExpiryState) -> VpnExpiryTask | None:
+        return await self._find_task(
+            tasks.c.vpn_configuration_id == state.vpn_configuration_id,
+            tasks.c.vpn_generation == state.vpn_generation,
+            tasks.c.expiry_revision == state.expiry_revision,
+        )
+
+    async def bind_journal(self, task: VpnExpiryTask, node_id: int) -> bool:
+        result = await self.connection.execute(
+            update(tasks).where(
+                tasks.c.vpn_expiry_task_id == task.id,
+                tasks.c.status == "in_progress", tasks.c.lease_token == task.lease_token,
+                tasks.c.journal_node_id.is_(None) | (tasks.c.journal_node_id == node_id),
+            ).values(journal_node_id=node_id).returning(tasks.c.vpn_expiry_task_id)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def list_terminal_unretired_tasks(self, limit: int = 100) -> list[VpnExpiryTask]:
+        result = await self.connection.execute(
+            select(tasks).where(
+                tasks.c.status.in_(("succeeded", "failed", "cancelled")),
+                tasks.c.journal_node_id.is_not(None), tasks.c.journal_retired_at.is_(None),
+            ).order_by(tasks.c.vpn_expiry_task_id).limit(limit)
+        )
+        return [vpn_expiry_task_from_row(row) for row in result.mappings()]
+
+    async def mark_task_journal_retired(
+        self, *, task_id: int, idempotency_key: str, retired_at: datetime,
+    ) -> bool:
+        return (await self.connection.scalar(
+            update(tasks).where(
+                tasks.c.vpn_expiry_task_id == task_id, tasks.c.idempotency_key == idempotency_key,
+                tasks.c.journal_node_id.is_not(None), tasks.c.journal_retired_at.is_(None),
+                tasks.c.status.in_(("succeeded", "failed", "cancelled")),
+            ).values(journal_retired_at=retired_at).returning(tasks.c.vpn_expiry_task_id)
+        )) is not None
 
     async def complete(
         self, task_id: int, *, lease_token: UUID, observed_expires_at: datetime,

@@ -53,6 +53,8 @@ NODE_AGENT_CONTRACT = {
     ("POST", "/agent/idempotency/retire"),
     ("POST", "/agent/clients/provision"),
     ("POST", "/agent/clients/revoke"),
+    ("POST", "/agent/clients/expiry"),
+    ("POST", "/agent/clients/update"),
 }
 
 

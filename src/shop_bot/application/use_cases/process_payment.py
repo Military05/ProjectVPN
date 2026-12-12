@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
@@ -36,9 +37,11 @@ class ProcessPayment:
     activate_subscription: ActivateSubscription
     job_queue: JobQueue
     clock: Callable[[], datetime]
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
 
     async def execute(self, *, payment_event_id: int) -> dict[str, Any]:
         now = self.clock()
+        expiry_task_id: int | None = None
         provision_subscription_id: int | None = None
         revoke_vpn_configuration_id: int | None = None
         async with self.uow_factory() as uow:
@@ -51,6 +54,11 @@ class ProcessPayment:
             if event.event_type == "refund.succeeded":
                 refund_result = await self._process_refund(uow, event=event, now=now)
                 revoke_vpn_configuration_id = refund_result.pop("revoke_vpn_configuration_id", None)
+                refund_subscription = refund_result.pop("expiry_subscription_id", None)
+                if refund_subscription is not None:
+                    expiry_task_id = await self.expiry_policy.plan_subscription(
+                        uow, refund_subscription, event_key=f"refund:{payment_event_id}", now=now,
+                    )
                 result = refund_result
             else:
                 resolved = await self._resolve_context(uow, event=event, now=now)
@@ -63,6 +71,10 @@ class ProcessPayment:
                         result = paid_result
                     else:
                         provision_subscription_id = paid_result
+                        if provision_subscription_id is not None:
+                            expiry_task_id = await self.expiry_policy.plan_subscription(
+                                uow, provision_subscription_id, event_key=f"payment:{payment_event_id}", now=now,
+                            )
                         result = {"status": "processed", "subscription_id": provision_subscription_id}
                 elif status in {PaymentStatus.FAILED, PaymentStatus.EXPIRED, PaymentStatus.CANCELLED}:
                     result = await self._process_unsuccessful(uow, context=resolved, status=status, now=now)
@@ -75,6 +87,7 @@ class ProcessPayment:
             await notify_committed(self.job_queue, JobName.PROVISION_SUBSCRIPTION, provision_subscription_id)
         if revoke_vpn_configuration_id is not None:
             await notify_committed(self.job_queue, JobName.REVOKE_VPN_CONFIGURATION, revoke_vpn_configuration_id, "expiration")
+        await notify_expiry(self.job_queue, expiry_task_id)
         return result
 
     async def _process_refund(
@@ -118,6 +131,7 @@ class ProcessPayment:
             payment_order_id=int(order.id), provider=event.provider,
             transaction_type="refund_succeeded", transaction_status="succeeded"
         )
+        expiry_subscription_id: int | None = None
         revoke_id: int | None = None
         if cumulative >= order.amount.minor:
             # Renewal also locks subscription before period. The unlocked
@@ -141,6 +155,7 @@ class ProcessPayment:
                     payload={"payment_order_id": int(order.id), "refund_event_key": event.event_key},
                 )
             else:
+                expiry_subscription_id = int(period.subscription_id)
                 period.is_paid = False
                 await uow.subscriptions.save_period_entity(period)
                 current = await uow.subscriptions.get_current_period_entity(int(period.subscription_id), now)
@@ -153,7 +168,10 @@ class ProcessPayment:
                     await uow.subscriptions.save_entity(subscription)
         event.mark_processed(now)
         await uow.payments.save_event_entity(event)
-        return {"status": "processed", "subscription_id": None, "revoke_vpn_configuration_id": revoke_id}
+        return {
+            "status": "processed", "subscription_id": None,
+            "revoke_vpn_configuration_id": revoke_id, "expiry_subscription_id": expiry_subscription_id,
+        }
 
     async def _resolve_context(
         self,

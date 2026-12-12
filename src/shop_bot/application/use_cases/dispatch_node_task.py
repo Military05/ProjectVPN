@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from shop_bot.application.delivery import notify_committed, recover_batch
 from shop_bot.application.job_names import JobName
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ class PreparedDispatch:
 class DispatchFinalization:
     status: str
     follow_up_task_id: int | None = None
+    expiry_task_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -42,6 +44,7 @@ class DispatchNodeTask:
     clock: Callable[[], datetime]
     node_health_stale_after_seconds: int = 180
     node_unavailable_retry_seconds: int = 30
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
 
     async def execute(self, *, node_task_id: int) -> dict[str, Any]:
         prepared = await self._prepare(node_task_id=node_task_id, started_at=self.clock())
@@ -57,6 +60,7 @@ class DispatchNodeTask:
         )
         if finalization.follow_up_task_id is not None:
             await notify_committed(self.job_queue, JobName.DISPATCH_NODE_TASK, finalization.follow_up_task_id)
+        await notify_expiry(self.job_queue, finalization.expiry_task_id)
         return {"status": finalization.status, "node_task_id": node_task_id}
 
     async def dispatch_due(self, *, limit: int = 100) -> dict[str, Any]:
@@ -376,7 +380,10 @@ class DispatchNodeTask:
                     "subscription_id": task.subscription_id,
                 },
             )
-            return DispatchFinalization(status=remote_status)
+            expiry_id = await self.expiry_policy.plan(
+                uow, task.vpn_configuration_id, event_key=f"node-issue:{task.id}", now=completed_at,
+            )
+            return DispatchFinalization(status=remote_status, expiry_task_id=expiry_id)
 
         if current_operation and current_period is None:
             configuration.cancel_provisioning_for_revoke()

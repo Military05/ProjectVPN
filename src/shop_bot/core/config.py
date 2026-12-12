@@ -24,6 +24,7 @@ class Settings(BaseSettings):
 
     bot_token: str = "123456:replace-me"
     bot_public_username: str = "vless_shopbot"
+    bot_support_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
     backend_base_url: AnyHttpUrl = "http://localhost:8080"
     bot_dedup_ttl_seconds: int = 3600
 
@@ -62,6 +63,13 @@ class Settings(BaseSettings):
     xui_username: str | None = None
     xui_password: str | None = None
     xui_inbound_id: int = 1
+
+    vpn_expiry_mode: Literal["off", "report", "repair"] = "off"
+    vpn_expiry_direct: bool = False
+    vpn_expiry_node_ids: list[int] = []
+    vpn_expiry_lease_seconds: int = Field(default=120, ge=10)
+    vpn_expiry_max_attempts: int = Field(default=5, ge=1, le=20)
+    vpn_expiry_retry_seconds: int = Field(default=10, ge=1, le=3600)
 
     node_request_timeout_seconds: float = 10.0
     node_http_verify_tls: bool = True
@@ -132,6 +140,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_safety(self) -> "Settings":
+        if self.vpn_expiry_mode != "off" and not (self.vpn_expiry_direct or self.vpn_expiry_node_ids):
+            raise ValueError("Select direct panel or explicit node IDs for expiry synchronization")
+        if any(node_id <= 0 for node_id in self.vpn_expiry_node_ids):
+            raise ValueError("Expiry node IDs must be positive")
+        if self.vpn_expiry_mode == "repair" and self.vpn_expiry_lease_seconds <= max(
+            4 * self.request_timeout_seconds, 4 * self.node_request_timeout_seconds,
+        ) + 5:
+            raise ValueError("Expiry lease is shorter than the bounded verification cycle")
         self._validate_leases()
         self._validate_scheduler_settings()
         self._validate_xui_contracts()

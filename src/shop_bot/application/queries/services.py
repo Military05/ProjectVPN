@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Any, Callable
 
 from shop_bot.application.ports import UnitOfWorkFactory
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy
+from shop_bot.domain.entities.vpn_expiry import ExpiryStatus, VpnExpiryState
 from shop_bot.domain.vpn.builder import VlessBuildInput, VlessUriBuilder
 
 
@@ -14,6 +16,8 @@ class BotQueryService:
     uow_factory: UnitOfWorkFactory
     builder: VlessUriBuilder
     clock: Callable[[], datetime]
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
+    support_username: str | None = None
 
     async def list_tariffs(self) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
@@ -32,15 +36,36 @@ class BotQueryService:
             # Keep subscription and the key absent in a gap for older clients.
             subscription = coverage if coverage and coverage.get("expires_at") else None
             vpn = None
+            sync = None
             if subscription:
                 candidate = await uow.vpn.get_active_configuration_for_user(user_id, now)
                 if candidate and candidate["subscription_id"] == subscription["subscription_id"]:
                     vpn = candidate
+                    if self.expiry_policy.includes(candidate["node_id"]):
+                        state = await uow.expiry.get_state(int(candidate["vpn_configuration_id"]))
+                        paid_until = subscription.get("access_until") or subscription["expires_at"]
+                        sync = self._expiry_payload(state, paid_until)
         return {
             "user": {"user_id": user_id, "name_or_nick": str(user["name_or_nick"])},
             "subscription": self._subscription_payload(subscription),
             "next_starts_at": coverage.get("next_starts_at") if coverage else None,
             "vpn_configuration": self._vpn_payload(vpn),
+            "expiry_sync": sync,
+        }
+
+    def _expiry_payload(
+        self, state: VpnExpiryState | None, paid_until: datetime,
+    ) -> dict[str, Any]:
+        status = "pending"
+        if state and state.desired_expires_at == paid_until:
+            if state.status == ExpiryStatus.CONFIRMED and not state.last_error:
+                status = "confirmed"
+            elif state.status != ExpiryStatus.PENDING and state.last_error:
+                status = "needs_review"
+        return {
+            "status": status, "support_username": self.support_username,
+            "server_until": state.observed_expires_at if state else None,
+            "checked_at": state.observed_at if state else None,
         }
 
     @staticmethod

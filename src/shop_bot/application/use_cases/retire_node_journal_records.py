@@ -33,8 +33,8 @@ class RetireNodeJournalRecords:
                 f"batch_size must be between 1 and {MAX_RETIREMENT_BATCH_SIZE}"
             )
 
-    async def execute(self) -> dict[str, int | str]:
-        candidates = await self._load_candidates()
+    async def execute(self, *, expiry: bool = False) -> dict[str, int | str]:
+        candidates = await self._load_candidates(expiry=expiry)
         result = {
             "status": "completed",
             "selected": len(candidates),
@@ -70,32 +70,42 @@ class RetireNodeJournalRecords:
 
             result[retirement_status] += 1
             async with self.uow_factory() as uow:
-                marked = await uow.nodes.mark_task_journal_retired(
-                    node_task_id=candidate.node_task_id,
-                    idempotency_key=candidate.idempotency_key,
-                    retired_at=self.clock(),
-                )
+                if expiry:
+                    marked = await uow.expiry.mark_task_journal_retired(
+                        task_id=candidate.node_task_id, idempotency_key=candidate.idempotency_key,
+                        retired_at=self.clock(),
+                    )
+                else:
+                    marked = await uow.nodes.mark_task_journal_retired(
+                        node_task_id=candidate.node_task_id, idempotency_key=candidate.idempotency_key,
+                        retired_at=self.clock(),
+                    )
             result["marked" if marked else "stale"] += 1
 
         return result
 
-    async def _load_candidates(self) -> list[JournalRetirementCandidate]:
+    async def _load_candidates(self, *, expiry: bool) -> list[JournalRetirementCandidate]:
         candidates: list[JournalRetirementCandidate] = []
         async with self.uow_factory() as uow:
-            tasks = await uow.nodes.list_terminal_unretired_tasks(limit=self.batch_size)
-            for task in tasks:
-                if task.id is None:
-                    raise RuntimeError("Persisted NodeTask is missing its primary key")
-                node = await uow.nodes.get_node(task.node_id)
+            if expiry:
+                work = await uow.expiry.list_terminal_unretired_tasks(limit=self.batch_size)
+                records = [(item.id, item.journal_node_id, item.idempotency_key) for item in work]
+            else:
+                tasks = await uow.nodes.list_terminal_unretired_tasks(limit=self.batch_size)
+                records = [(task.id, task.node_id, task.idempotency_key) for task in tasks]
+            for task_id, node_id, key in records:
+                if task_id is None or node_id is None:
+                    raise RuntimeError("Persisted task is missing its primary key or journal node")
+                node = await uow.nodes.get_node(node_id)
                 credential = (
-                    await uow.nodes.get_active_credential(task.node_id)
+                    await uow.nodes.get_active_credential(node_id)
                     if node is not None
                     else None
                 )
                 candidates.append(
                     JournalRetirementCandidate(
-                        node_task_id=task.id,
-                        idempotency_key=task.idempotency_key,
+                        node_task_id=task_id,
+                        idempotency_key=key,
                         node=node,
                         credential=credential,
                     )

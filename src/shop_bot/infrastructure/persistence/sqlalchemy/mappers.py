@@ -268,4 +268,6 @@ def vpn_expiry_task_from_row(row: Mapping[str, Any]) -> VpnExpiryTask:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         completed_at=row["completed_at"],
+        journal_node_id=row.get("journal_node_id"),
+        journal_retired_at=row.get("journal_retired_at"),
     )

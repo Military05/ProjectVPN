@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from shop_bot.application.delivery import recover_batch
 from shop_bot.application.job_names import JobName
+from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from shop_bot.application.ports import JobQueue, PanelGateway, UnitOfWorkFactory
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
 from shop_bot.domain.entities.panel_task import PanelProvisionTask, PanelProvisionTaskStatus
@@ -31,6 +32,7 @@ class DispatchPanelProvisionTask:
     retry_base_seconds: int
     lease_seconds: int
     clock: Callable[[], datetime]
+    expiry_policy: ExpiryPolicy = ExpiryPolicy()
 
     async def execute(self, *, panel_task_id: int) -> dict[str, str | int]:
         prepared = await self._prepare(panel_task_id)
@@ -45,12 +47,13 @@ class DispatchPanelProvisionTask:
             return await self._finalize_remote_failure(prepared, exc)
 
         try:
-            outcome = await self._finalize_provision_success(prepared)
+            outcome, expiry_id = await self._finalize_provision_success(prepared)
         except Exception as exc:
             await self._compensate_after_local_failure(prepared, exc)
             raise
 
         if outcome == "activated":
+            await notify_expiry(self.job_queue, expiry_id)
             return {"status": "succeeded", "panel_task_id": prepared.task_id}
         if outcome == "lease_lost":
             # Ownership was replaced by stale-lease recovery. That recovery marks
@@ -110,7 +113,7 @@ class DispatchPanelProvisionTask:
                 payload=dict(task.payload),
             )
 
-    async def _finalize_provision_success(self, prepared: PreparedPanelDispatch) -> str:
+    async def _finalize_provision_success(self, prepared: PreparedPanelDispatch) -> tuple[str, int | None]:
         now = self.clock()
         async with self.uow_factory() as uow:
             task = await uow.vpn.get_panel_task_entity(prepared.task_id, for_update=True)
@@ -124,8 +127,8 @@ class DispatchPanelProvisionTask:
                 if task.owns_lease(token=prepared.lease_token, attempt_no=prepared.attempt_no):
                     task.mark_compensation_required(now=now, error="panel lease expired after remote success")
                     await uow.vpn.save_panel_task_entity(task)
-                    return "compensate"
-                return "lease_lost"
+                    return "compensate", None
+                return "lease_lost", None
 
             # Lock order is Task -> Subscription -> VPN. The pre-lock task payload is
             # only operation ownership; current paid access is authoritative here.
@@ -154,7 +157,10 @@ class DispatchPanelProvisionTask:
                         "subscription_id": task.subscription_id,
                     },
                 )
-                return "activated"
+                expiry_id = await self.expiry_policy.plan(
+                    uow, task.vpn_configuration_id, event_key=f"panel-issue:{task.id}", now=now,
+                )
+                return "activated", expiry_id
 
             if current_operation and period is None:
                 configuration.cancel_provisioning_for_revoke()
@@ -164,7 +170,7 @@ class DispatchPanelProvisionTask:
                 error = "stale panel provision success requires compensation"
             task.mark_compensation_required(now=now, error=error)
             await uow.vpn.save_panel_task_entity(task)
-            return "compensate"
+            return "compensate", None
 
     async def _finalize_remote_failure(
         self, prepared: PreparedPanelDispatch, error: Exception

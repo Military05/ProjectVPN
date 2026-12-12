@@ -31,6 +31,18 @@ def home_inactive_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def expiry_pending_keyboard(*, support_username: str | None, on_home: bool) -> InlineKeyboardMarkup:
+    support = (
+        InlineKeyboardButton(text="Написать в поддержку", url=f"https://t.me/{support_username}")
+        if support_username else _callback_button("Помощь", "ui2:help")
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_callback_button("Мой VPN" if on_home else "Обновить статус", "ui2:v")],
+        [support],
+        *([] if on_home else [[_callback_button("Назад", "ui2:b:h")]]),
+    ])
+
+
 def home_active_ready_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

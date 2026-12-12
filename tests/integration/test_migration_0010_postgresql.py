@@ -47,6 +47,7 @@ def _asyncpg_url(raw_url: str) -> URL:
 
 def _migrate(
     revision: str, database_url: str, *, action: str = "upgrade", expect_expiry_guard: bool = False,
+    expect_delivery_guard: bool = False,
 ) -> None:
     environment = os.environ.copy()
     environment["DATABASE_URL"] = database_url
@@ -54,10 +55,13 @@ def _migrate(
         [sys.executable, "-m", "alembic", action, revision],
         cwd=ROOT,
         env=environment,
-        check=not expect_expiry_guard,
-        stderr=subprocess.PIPE if expect_expiry_guard else None,
+        check=not (expect_expiry_guard or expect_delivery_guard),
+        stderr=subprocess.PIPE if expect_expiry_guard or expect_delivery_guard else None,
         text=True,
     )
+    if expect_delivery_guard:
+        assert result.returncode != 0
+        assert "Cannot downgrade 0013: expiry delivery history would be lost" in result.stderr
     if expect_expiry_guard:
         assert result.returncode != 0
         assert "Cannot downgrade 0012: VPN expiry history would be lost" in result.stderr
@@ -490,3 +494,42 @@ async def test_real_postgresql_0012_expiry_upgrade_and_rollback(tmp_path: Path) 
         async with engine.connect() as conn:
             assert await conn.scalar(text("SELECT count(*) FROM vpn_expiry_tasks")) == 10_000
             assert await _legacy_rows(conn) == legacy
+
+
+async def test_real_postgresql_0013_preserves_paid_microseconds_on_upgrade_and_refuses_loss() -> None:
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0011", database_url)
+        async with engine.connect() as conn:
+            now = (await conn.scalar(text("SELECT CURRENT_TIMESTAMP"))).replace(microsecond=123987)
+            expected = await _seed_before_0012(conn, now)
+        _migrate("20261212_0012", database_url)
+        async with engine.connect() as conn:
+            await conn.execute(text("""
+                UPDATE vpn_expiry_states SET status = 'mismatch', observed_at = now(),
+                       observed_expires_at = date_trunc('milliseconds', desired_expires_at)
+                WHERE desired_expires_at IS NOT NULL
+            """))
+        _migrate("20261212_0013", database_url)
+        async with engine.connect() as conn:
+            rows = (await conn.execute(text("""
+                SELECT display_name, e.status, desired_expires_at, observed_expires_at
+                FROM vpn_expiry_states e JOIN vpn_configurations USING (vpn_configuration_id)
+                WHERE desired_expires_at IS NOT NULL
+            """))).all()
+            assert rows
+            for name, status, target, observed in rows:
+                assert status == "recheck" and target == expected[name]
+                assert observed == target.replace(microsecond=123000)
+            await conn.execute(text("""
+                UPDATE vpn_expiry_states SET status = 'confirmed' WHERE status = 'recheck'
+            """))
+            with pytest.raises(DBAPIError) as error:
+                await conn.execute(text("""
+                    UPDATE vpn_expiry_states SET observed_expires_at = observed_expires_at - interval '1 millisecond'
+                    WHERE status = 'confirmed'
+                """))
+            assert _sqlstate(error.value) == "23514"
+        _migrate("20261212_0012", database_url, action="downgrade", expect_delivery_guard=True)
+        async with engine.connect() as conn:
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "20261212_0013"
+            assert await conn.scalar(text("SELECT count(*) FROM vpn_expiry_states WHERE status='confirmed'")) == len(rows)

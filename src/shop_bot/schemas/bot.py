@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class BotRegisterRequest(BaseModel):
@@ -67,7 +68,15 @@ class DashboardVpnConfigurationResponse(BaseModel):
     uri: str | None = None
 
 
+class DashboardExpirySync(BaseModel):
+    status: Literal["pending", "confirmed", "needs_review"]
+    server_until: datetime | None = None
+    checked_at: datetime | None = None
+    support_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+
 class BotDashboardResponse(BaseModel):
+    expiry_sync: DashboardExpirySync | None = None
     user: BotUserResponse | None = None
     subscription: DashboardSubscriptionResponse | None = None
     vpn_configuration: DashboardVpnConfigurationResponse | None = None

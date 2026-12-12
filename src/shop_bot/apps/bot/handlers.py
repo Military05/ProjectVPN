@@ -21,6 +21,7 @@ from shop_bot.apps.bot.keyboards import (
     INSTRUCTIONS_BUTTON,
     KEYS_BUTTON,
     backend_error_keyboard,
+    expiry_pending_keyboard,
     help_keyboard,
     home_active_pending_keyboard,
     home_active_ready_keyboard,
@@ -655,9 +656,32 @@ def _paid_term(dashboard: BotDashboardResponse) -> str:
         return ""
     until = subscription.access_until or subscription.expires_at
     text = f"Оплачено до <b>{escape(_format_datetime(until))}</b>"
+    if dashboard.expiry_sync and dashboard.expiry_sync.status == "confirmed":
+        text += "\nСервер подтвердил срок VPN."
     if dashboard.next_starts_at:
         text += f"\nСледующий период с <b>{escape(_format_datetime(dashboard.next_starts_at))}</b>"
     return text
+
+
+def _pending_expiry(
+    dashboard: BotDashboardResponse, *, show_key: bool,
+) -> tuple[str, InlineKeyboardMarkup] | None:
+    sync, vpn = dashboard.expiry_sync, dashboard.vpn_configuration
+    if not sync or sync.status == "confirmed" or not vpn or not vpn.uri:
+        return None
+    lines = ["<b>Оплата подтверждена</b>", "", _paid_term(dashboard)]
+    if sync.server_until:
+        lines.append(f"Последний срок на сервере — <b>{escape(_format_datetime(sync.server_until))}</b>")
+    if sync.status == "needs_review":
+        lines.append("Срок VPN требует проверки. Обратитесь в поддержку.")
+    else:
+        lines.append("Сервер ещё не подтвердил новый срок VPN. Повторно платить не нужно.")
+    lines.append("Существующий ключ сохранён.")
+    if show_key:
+        lines.extend(["", "<b>Ключ подключения</b>", f"<code>{escape(vpn.uri)}</code>"])
+    return "\n".join(lines), expiry_pending_keyboard(
+        support_username=sync.support_username, on_home=not show_key,
+    )
 
 
 def _home_screen(
@@ -672,6 +696,8 @@ def _home_screen(
             "Выберите тариф — после оплаты бот подготовит ключ подключения.",
             home_inactive_keyboard(),
         )
+    if pending := _pending_expiry(dashboard, show_key=False):
+        return pending
     term = _paid_term(dashboard)
     vpn = dashboard.vpn_configuration
     if vpn is not None and vpn.uri:
@@ -709,6 +735,8 @@ def _my_vpn_screen(
             "Выберите тариф, чтобы получить ключ подключения.",
             my_vpn_inactive_keyboard(),
         )
+    if pending := _pending_expiry(dashboard, show_key=True):
+        return pending
     term = _paid_term(dashboard)
     vpn = dashboard.vpn_configuration
     if vpn is not None and vpn.uri:

@@ -9,7 +9,10 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from shop_bot.infrastructure.persistence.sqlalchemy.tables import payment_checks as checks
+from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
+    payment_cases, payment_check_requests as requests, payment_checks as checks, payment_effects,
+    payment_orders, provider_transactions, subscription_periods, vpn_configurations,
+)
 
 
 class PaymentCheckRepository:
@@ -76,3 +79,65 @@ class PaymentCheckRepository:
             ).returning(checks.c.payment_order_id)
         )
         return result.scalar_one_or_none() is not None
+
+
+    # A request never changes the financial order or bypasses a live lease.
+    async def request(self, order_id: int, request_id: UUID, *, now: datetime, operator: bool = False) -> bool:
+        current = await self.get(order_id, for_update=True)
+        if current is None or (not operator and current["status"] in {"done", "review"}):
+            return False
+        if current["lease_expires_at"] and current["lease_expires_at"] > now:
+            return False
+        if current["requested_by"] is not None and current["status"] == "waiting":
+            return False
+        recent = [t for t in (current["requested_at"], current["last_checked_at"]) if t]
+        if not operator and recent and now - max(recent) < timedelta(seconds=30):
+            return False
+        accepted = await self.connection.scalar(
+            insert(requests).values(payment_order_id=order_id, request_id=request_id, requested_at=now)
+            .on_conflict_do_nothing().returning(requests.c.request_id)
+        )
+        if accepted is None:
+            return False
+        await self.connection.execute(
+            update(checks).where(checks.c.payment_order_id == order_id).values(
+                status="waiting", requested_at=now, requested_by="operator" if operator else "customer",
+                next_check_at=now, lease_token=None, lease_expires_at=None,
+            )
+        )
+        return True
+
+    async def for_owner(
+        self, user_id: int, *, before: int | None = None, order_id: int | None = None, lock: bool = False,
+    ) -> list[Mapping[str, Any]]:
+        o, c, p, v = payment_orders.c, checks.c, subscription_periods.c, vpn_configurations.c
+        t = provider_transactions.c
+        disputed = select(payment_cases.c.payment_case_id).where(
+            payment_cases.c.payment_order_id == o.payment_order_id, payment_cases.c.status != "closed",
+        ).exists()
+        ready = select(v.vpn_configuration_id).where(
+            v.subscription_id == p.subscription_id, v.status == "active", v.desired_state == "active",
+        ).exists()
+        refunds = select(func.coalesce(func.sum(t.amount_minor), 0)).select_from(
+            provider_transactions.join(payment_effects)
+        ).where(
+            t.payment_order_id == o.payment_order_id, t.currency == o.currency, t.provider == o.provider,
+            t.transaction_type == "refund_succeeded", t.transaction_status == "succeeded",
+        ).correlate(payment_orders).scalar_subquery()
+        stmt = select(
+            o.payment_order_id, o.status, o.amount_minor, o.currency, o.created_at, o.provider,
+            c.status.label("check_status"), c.last_checked_at, c.requested_at, c.requested_by, c.last_reason,
+            p.starts_at, p.expires_at, p.is_paid, disputed.label("disputed"), ready.label("ready"),
+            refunds.label("refunded_minor"),
+        ).select_from(
+            payment_orders.outerjoin(checks, c.payment_order_id == o.payment_order_id)
+            .outerjoin(subscription_periods, p.payment_order_id == o.payment_order_id)
+        ).where(o.user_id == user_id)
+        if order_id is not None:
+            stmt = stmt.where(o.payment_order_id == order_id)
+        if before is not None:
+            stmt = stmt.where(o.payment_order_id < before)
+        if lock:
+            stmt = stmt.with_for_update(of=payment_orders)
+        stmt = stmt.order_by(o.payment_order_id.desc()).limit(6)
+        return list((await self.connection.execute(stmt)).mappings().all())

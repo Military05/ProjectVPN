@@ -25,6 +25,7 @@ def home_inactive_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [_callback_button("Выбрать тариф", "ui2:t")],
             [_callback_button("Мой VPN", "ui2:v")],
+            [_callback_button("История заказов", "ui2:orders")],
             [_callback_button("Инструкции", "ui2:i")],
             [_callback_button("Помощь", "ui2:help")],
         ]
@@ -38,6 +39,7 @@ def expiry_pending_keyboard(*, support_username: str | None, on_home: bool) -> I
     )
     return InlineKeyboardMarkup(inline_keyboard=[
         [_callback_button("Мой VPN" if on_home else "Обновить статус", "ui2:v")],
+        [_callback_button("История заказов", "ui2:orders")],
         [support],
         *([] if on_home else [[_callback_button("Назад", "ui2:b:h")]]),
     ])
@@ -48,6 +50,7 @@ def home_active_ready_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [_callback_button("Мой VPN", "ui2:v")],
             [_callback_button("Продлить подписку", "ui2:t")],
+            [_callback_button("История заказов", "ui2:orders")],
             [_callback_button("Инструкции", "ui2:i")],
             [_callback_button("Помощь", "ui2:help")],
         ]
@@ -59,6 +62,7 @@ def home_active_pending_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [_callback_button("Обновить статус", "ui2:v")],
             [_callback_button("Продлить подписку", "ui2:t")],
+            [_callback_button("История заказов", "ui2:orders")],
             [_callback_button("Инструкции", "ui2:i")],
             [_callback_button("Помощь", "ui2:help")],
         ]
@@ -114,6 +118,7 @@ def payment_ready_keyboard(
     payment_url: str,
     amount_minor: int,
     currency: str,
+    order_id: int,
 ) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -123,25 +128,29 @@ def payment_ready_keyboard(
                     url=payment_url,
                 )
             ],
+            [_callback_button("Проверить оплату", f"ui2:check:{order_id}")],
             [_callback_button("Открыть мой VPN", "ui2:v")],
+            [_callback_button("История заказов", "ui2:orders")],
             _back_and_home_row("t"),
         ]
     )
 
 
-def payment_unavailable_keyboard() -> InlineKeyboardMarkup:
+def payment_unavailable_keyboard(order_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_callback_button("Вернуться к тарифам", "ui2:t")],
+            [_callback_button("Проверить оплату", f"ui2:check:{order_id}")],
+            [_callback_button("История заказов", "ui2:orders")],
             _back_and_home_row("t"),
         ]
     )
 
 
-def payment_dev_local_keyboard() -> InlineKeyboardMarkup:
+def payment_dev_local_keyboard(order_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [_callback_button("Вернуться к тарифам", "ui2:t")],
+            [_callback_button("Проверить оплату", f"ui2:check:{order_id}")],
+            [_callback_button("История заказов", "ui2:orders")],
             _back_and_home_row("t"),
         ]
     )
@@ -236,7 +245,5 @@ def _platform_row(
 
 
 def _format_price(price_minor: int, currency: str) -> str:
-    amount = price_minor / 100
-    if amount.is_integer():
-        return f"{int(amount)} {currency}"
-    return f"{amount:.2f} {currency}"
+    amount, fraction = divmod(price_minor, 100)
+    return f"{amount}.{fraction:02d} {currency}" if fraction else f"{amount} {currency}"

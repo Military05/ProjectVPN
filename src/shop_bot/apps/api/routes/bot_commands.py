@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.application.commands.create_payment_order import create_payment_order
@@ -8,6 +8,8 @@ from shop_bot.application.commands.register_bot_user import register_bot_user
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_internal_api_key
 from shop_bot.schemas.bot import (
+    BotCheckOrderRequest,
+    BotOrderStatus,
     BotCreateOrderRequest,
     BotCreateOrderResponse,
     BotRegisterRequest,
@@ -46,3 +48,15 @@ async def create_order_endpoint(
         name_or_nick=payload.name_or_nick,
     )
     return BotCreateOrderResponse.model_validate(order)
+
+
+@router.post("/orders/{payment_order_id}/check", response_model=BotOrderStatus)
+async def check_order_endpoint(
+    payload: BotCheckOrderRequest,
+    payment_order_id: int = Path(gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> BotOrderStatus:
+    state = await container.applications.check_order.execute(
+        telegram_id=payload.telegram_id, order_id=payment_order_id, request_id=payload.request_id,
+    )
+    return BotOrderStatus.model_validate(state)

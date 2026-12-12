@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.application.queries.bot import get_user_dashboard, list_bot_tariffs
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_internal_api_key
-from shop_bot.schemas.bot import BotDashboardResponse, TariffResponse
+from shop_bot.schemas.bot import BotDashboardResponse, BotOrderHistory, TariffResponse
 
 router = APIRouter(prefix="/bot", tags=["bot-query"], dependencies=[Depends(require_internal_api_key)])
 
@@ -24,3 +24,13 @@ async def dashboard_endpoint(
 ) -> BotDashboardResponse:
     payload = await get_user_dashboard(container, telegram_id=telegram_id)
     return BotDashboardResponse.model_validate(payload)
+
+
+@router.get("/orders", response_model=BotOrderHistory)
+async def order_history_endpoint(
+    telegram_id: int = Query(gt=0, lt=2**63),
+    before: int | None = Query(default=None, gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> BotOrderHistory:
+    result = await container.applications.check_order.history(telegram_id=telegram_id, before=before)
+    return BotOrderHistory.model_validate(result)

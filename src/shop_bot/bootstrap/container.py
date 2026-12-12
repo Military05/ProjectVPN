@@ -24,6 +24,7 @@ from shop_bot.application.use_cases import (
     RevokeVpn,
     SyncNodeStatus,
 )
+from shop_bot.application.use_cases.check_order import CheckOrder
 from shop_bot.application.use_cases.reconcile_payments import ReconcilePayments
 from shop_bot.application.use_cases.reconcile_vpn_expiry import ReconcileVpnExpiry
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
@@ -45,6 +46,7 @@ class ApplicationServices:
     ingest_webhook: IngestWebhook
     process_payment: ProcessPayment
     reconcile_payments: ReconcilePayments
+    check_order: CheckOrder
     provision_vpn: ProvisionVpn
     revoke_vpn: RevokeVpn
     dispatch_node_task: DispatchNodeTask
@@ -168,6 +170,10 @@ def _build_application_services(
             sync_status=sync_node_status,
         ),
         create_payment=create_payment,
+        check_order=CheckOrder(
+            uow_factory=uow_factory, job_queue=job_queue, clock=utcnow,
+            enabled=settings.payment_reconciliation_enabled, support_username=settings.bot_support_username,
+        ),
         reconcile_payments=ReconcilePayments(
             uow_factory=uow_factory, create=create_payment, job_queue=job_queue, clock=utcnow,
             enabled=settings.payment_reconciliation_enabled, replay_enabled=settings.payment_invoice_replay_enabled,

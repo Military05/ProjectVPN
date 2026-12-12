@@ -3,7 +3,9 @@ from __future__ import annotations
 import httpx
 
 from shop_bot.core.config import Settings
-from shop_bot.schemas.bot import BotCreateOrderResponse, BotDashboardResponse, BotUserResponse, TariffResponse
+from shop_bot.schemas.bot import (
+    BotCreateOrderResponse, BotDashboardResponse, BotOrderHistory, BotOrderStatus, BotUserResponse, TariffResponse,
+)
 
 
 class BackendApiClient:
@@ -64,6 +66,21 @@ class BackendApiClient:
         )
         response.raise_for_status()
         return BotCreateOrderResponse.model_validate(response.json())
+
+    async def check_order(self, *, telegram_id: int, order_id: int, request_id: str) -> BotOrderStatus:
+        response = await self._client.post(
+            f"/bot/orders/{order_id}/check", json={"telegram_id": telegram_id, "request_id": request_id},
+        )
+        response.raise_for_status()
+        return BotOrderStatus.model_validate(response.json())
+
+    async def order_history(self, *, telegram_id: int, before: int | None = None) -> BotOrderHistory:
+        params = {"telegram_id": telegram_id}
+        if before is not None:
+            params["before"] = before
+        response = await self._client.get("/bot/orders", params=params)
+        response.raise_for_status()
+        return BotOrderHistory.model_validate(response.json())
 
     async def get_dashboard(self, *, telegram_id: int) -> BotDashboardResponse:
         response = await self._client.get("/bot/dashboard", params={"telegram_id": telegram_id})

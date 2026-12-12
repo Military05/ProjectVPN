@@ -1001,3 +1001,13 @@ payment_checks = Table(
 Index("idx_payment_checks_due", payment_checks.c.next_check_at, payment_checks.c.payment_order_id,
       postgresql_where=text("status IN ('waiting','running')"))
 Index("idx_payment_checks_leases", payment_checks.c.lease_expires_at, postgresql_where=text("status = 'running'"))
+
+
+payment_check_requests = Table(
+    "payment_check_requests",
+    metadata,
+    Column("payment_order_id", BigInteger, ForeignKey("payment_checks.payment_order_id", ondelete="CASCADE"), primary_key=True),
+    Column("request_id", UUID(as_uuid=True), primary_key=True),
+    Column("requested_at", DateTime(timezone=True), nullable=False),
+)
+Index("idx_payment_check_requests_time", payment_check_requests.c.requested_at)

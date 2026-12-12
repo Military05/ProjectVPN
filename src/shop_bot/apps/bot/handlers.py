@@ -39,6 +39,7 @@ from shop_bot.apps.bot.keyboards import (
     tariff_refresh_keyboard,
     tariffs_keyboard,
 )
+from shop_bot.apps.bot.payment_views import history_view, order_view, retry_view
 from shop_bot.apps.bot.order_flow import OrderFlow, TariffUnavailableError
 from shop_bot.infrastructure.redis.dedup import RedisDeduplicator
 from shop_bot.schemas.bot import BotCreateOrderResponse, BotDashboardResponse, TariffResponse
@@ -56,7 +57,7 @@ HELP_TEXT = """<b>Помощь</b>
 
 Если VPN не подключается — откройте инструкцию для вашего устройства.
 
-Если после оплаты доступ не появился — откройте «Мой VPN» позже ещё раз."""
+Если после оплаты доступ не появился, откройте «Историю заказов» и нажмите «Проверить оплату»."""
 
 INSTRUCTIONS_TEXT = """<b>Как подключить VPN</b>
 
@@ -203,6 +204,9 @@ class TelegramBotController:
         router.callback_query.register(self.retry_context_callback, F.data.startswith("ui2:retry:"))
         router.callback_query.register(self.select_tariff_callback, F.data.startswith("ui2:o:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
+        router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
+        router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
+        router.callback_query.register(self.payment_callback, F.data.startswith("ui2:orders:"))
 
         router.callback_query.register(self.home_callback, F.data == "main_menu")
         router.callback_query.register(self.tariffs_callback, F.data == "tariffs")
@@ -338,6 +342,40 @@ class TelegramBotController:
             return
         tariff_id, intent_id = parsed
         await self._create_order(callback, tariff_id=tariff_id, intent_id=intent_id)
+
+    async def payment_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        parts = (callback.data or "").split(":")
+        raw = parts[2] if len(parts) == 3 else ""
+        if parts != ["ui2", "orders"] and (
+            len(parts) != 3 or parts[:2] not in (["ui2", "check"], ["ui2", "orders"])
+            or not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63
+        ):
+            await self._render_stale_callback(callback)
+            return
+        number = int(raw) if raw else None
+        order_id = number if parts[1] == "check" else None
+        target = await self._presenter.render_callback(
+            callback, "Проверяю оплату…" if order_id else "Загружаю заказы…",
+            preserve_source=_is_artifact_source(callback),
+        )
+        if target is None:
+            return
+        try:
+            if order_id:
+                result = await self._backend.check_order(
+                    telegram_id=callback.from_user.id, order_id=order_id, request_id=callback.id,
+                )
+                body, keyboard = order_view(result)
+            else:
+                history = await self._backend.order_history(telegram_id=callback.from_user.id, before=number)
+                body, keyboard = history_view(history)
+        except httpx.HTTPStatusError as exc:
+            body, keyboard = retry_view(order_id, missing=exc.response.status_code == 404)
+        except (httpx.HTTPError, ValueError):
+            body, keyboard = retry_view(order_id)
+        await self._presenter.replace_message(target, body, reply_markup=keyboard)
 
     async def legacy_buy_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
@@ -565,7 +603,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _payment_url_unavailable_text(order),
-                reply_markup=payment_unavailable_keyboard(),
+                reply_markup=payment_unavailable_keyboard(order.payment_order_id),
             )
             return
         if _is_local_url(payment_url):
@@ -573,20 +611,20 @@ class TelegramBotController:
                 await self._presenter.replace_message(
                     target,
                     _payment_url_unavailable_text(order),
-                    reply_markup=payment_unavailable_keyboard(),
+                    reply_markup=payment_unavailable_keyboard(order.payment_order_id),
                 )
                 return
             await self._presenter.replace_message(
                 target,
                 _payment_dev_local_text(order),
-                reply_markup=payment_dev_local_keyboard(),
+                reply_markup=payment_dev_local_keyboard(order.payment_order_id),
             )
             return
         if not _is_valid_external_url(payment_url):
             await self._presenter.replace_message(
                 target,
                 _payment_url_unavailable_text(order),
-                reply_markup=payment_unavailable_keyboard(),
+                reply_markup=payment_unavailable_keyboard(order.payment_order_id),
             )
             return
         await self._presenter.replace_message(
@@ -596,6 +634,7 @@ class TelegramBotController:
                 payment_url,
                 order.amount_minor,
                 order.currency,
+                order.payment_order_id,
             ),
         )
 
@@ -783,7 +822,7 @@ def _payment_ready_text(order: BotCreateOrderResponse) -> str:
         f"Тариф: {escape(order.tariff_name)}\n"
         f"К оплате: <b>{escape(_format_price(order.amount_minor, order.currency))}</b>\n\n"
         "1. Откройте страницу оплаты.\n"
-        "2. После оплаты вернитесь в бот и откройте «Мой VPN»."
+        "2. Вернитесь в бот и нажмите «Проверить оплату»."
     )
 
 
@@ -791,7 +830,7 @@ def _payment_url_unavailable_text(order: BotCreateOrderResponse) -> str:
     return (
         "<b>Не удалось открыть оплату</b>\n\n"
         f"Заказ #{order.payment_order_id} создан, но ссылка на оплату недоступна.\n\n"
-        "Вернитесь к тарифам и попробуйте позже."
+        "Нажмите «Проверить оплату», прежде чем оформлять новый заказ."
     )
 
 

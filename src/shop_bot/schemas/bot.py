@@ -81,3 +81,27 @@ class BotDashboardResponse(BaseModel):
     subscription: DashboardSubscriptionResponse | None = None
     vpn_configuration: DashboardVpnConfigurationResponse | None = None
     next_starts_at: datetime | None = None
+
+
+class BotCheckOrderRequest(BaseModel):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")
+
+
+class BotOrderStatus(BaseModel):
+    payment_order_id: int
+    created_at: datetime
+    amount_minor: int
+    currency: str
+    refunded_minor: int
+    state: Literal["pending", "checking", "paid", "cancelled", "unavailable", "disputed", "refunded"]
+    issuance: Literal["scheduled", "preparing", "ready", "ended"] | None = None
+    starts_at: datetime | None = None
+    last_checked_at: datetime | None = None
+    requested_at: datetime | None = None
+    support_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+
+class BotOrderHistory(BaseModel):
+    orders: list[BotOrderStatus]
+    next_before: int | None = None

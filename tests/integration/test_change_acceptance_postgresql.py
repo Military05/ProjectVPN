@@ -16,12 +16,17 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from shop_bot.application.commands.recover_payment_events import recover_payment_events
+from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.activate_subscription import ActivateSubscription
+from shop_bot.application.use_cases.dispatch_panel_provision_task import DispatchPanelProvisionTask
 from shop_bot.application.use_cases.process_payment import ProcessPayment
+from shop_bot.application.use_cases.provision_vpn import ProvisionVpn
 from shop_bot.application.use_cases.sync_nodes import SyncNodeStatus
 from shop_bot.application.use_cases.sync_subscriptions import ReconcileSubscriptions
 from shop_bot.domain.node_health import NodeHealthSnapshot
 from shop_bot.domain.services.subscription_policy import SubscriptionPolicy
+from shop_bot.domain.services.vpn_provisioning import VpnProvisioningService
+from shop_bot.domain.vpn.builder import VlessUriBuilder
 from shop_bot.infrastructure.messaging.arq_queue import ArqJobQueue
 from shop_bot.infrastructure.persistence.repositories.maintenance import MaintenanceRepository
 from shop_bot.infrastructure.persistence.repositories.payments import PaymentRepository
@@ -305,3 +310,77 @@ async def test_lost_redis_delivery_recovers_from_postgresql(engine: AsyncEngine)
     finally:
         await lose_test_queue()
         await redis.aclose()
+
+
+async def _checkout_event(engine: AsyncEngine) -> int:
+    await _orders(engine, 1)
+    async with SqlAlchemyUnitOfWork(engine) as uow:
+        await uow.payments.create_attempt(
+            payment_order_id=1, provider="first", provider_payment_id="invoice", status="pending",
+            payment_url="https://pay.example.test", payload={},
+        )
+        event = await uow.payments.create_payment_event(**_event(
+            "paid-once", payment_order_id=1, payment_attempt_id=1, provider_payment_id="invoice",
+            payment_status="paid", event_type="payment.paid", amount_minor=9900, currency="RUB",
+        ))
+        return event["payment_event_id"]
+
+
+async def test_recover_paid_order_without_profile_exactly_once(engine: AsyncEngine) -> None:
+    """A committed payment can outlive a lost provisioning job (B01-F01)."""
+    event_id = await _checkout_event(engine)
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO servers (server_name, host) VALUES ('panel', 'example.invalid')"))
+        await conn.execute(text("INSERT INTO server_endpoints (server_id, protocol, port) VALUES (1, 'vless', 443)"))
+
+    def uow():
+        return SqlAlchemyUnitOfWork(engine)
+
+    now = datetime.now(UTC)
+    paid_at = now
+
+    def clock():
+        return now
+
+    queue = AsyncMock()
+    payment = ProcessPayment(uow, ActivateSubscription(SubscriptionPolicy()), queue, clock)
+    paid = await payment.execute(payment_event_id=event_id)
+    sub_id = paid["subscription_id"]
+    queue.enqueue.assert_awaited_once_with(JobName.PROVISION_SUBSCRIPTION, sub_id)
+    # Discard this first delivery. Another copy of the financial event must be a no-op.
+    queue.reset_mock()
+    now += timedelta(minutes=10)
+    assert await payment.execute(payment_event_id=event_id) == {"status": "processed"}
+    queue.enqueue.assert_not_awaited()
+    reconcile = ReconcileSubscriptions(uow, queue, clock)
+    assert (await reconcile.execute())["subscriptions_to_provision"] == 1
+    queue.enqueue.assert_awaited_once_with(JobName.PROVISION_SUBSCRIPTION, sub_id)
+    queue.reset_mock()
+
+    provision = ProvisionVpn(
+        uow, VpnProvisioningService(VlessUriBuilder()), queue, display_name_prefix="test",
+        node_inbound_id="1", node_task_max_attempts=5, panel_task_max_attempts=5,
+        xui_inbound_id=1, clock=clock,
+    )
+    plan = await provision.execute(subscription_id=sub_id)
+    task_id = plan["panel_task_id"]
+    queue.enqueue.assert_awaited_once_with(JobName.DISPATCH_PANEL_PROVISION_TASK, task_id)
+    gateway = AsyncMock()
+    dispatch = DispatchPanelProvisionTask(uow, gateway, queue, retry_base_seconds=15, lease_seconds=60, clock=clock)
+    for _ in range(2):
+        assert (await dispatch.execute(panel_task_id=task_id))["status"] == "succeeded"
+    gateway.provision.assert_awaited_once()
+    assert gateway.provision.await_args.args[0]["expires_at"] == (paid_at + timedelta(days=30)).isoformat()
+    queue.reset_mock()
+    assert (await provision.execute(subscription_id=sub_id))["status"] == "active"
+    assert (await reconcile.execute())["processed_anomalies"] == 0
+    queue.enqueue.assert_not_awaited()
+    async with engine.connect() as conn:
+        assert (await conn.execute(text(
+            "SELECT payment_order_id, starts_at, expires_at, is_paid FROM subscription_periods"
+        ))).one() == (1, paid_at, paid_at + timedelta(days=30), True)
+        assert (await conn.execute(text(
+            "SELECT amount_minor FROM provider_transactions WHERE transaction_type='payment_paid'"
+        ))).scalars().one() == 9900
+        assert (await conn.execute(text("SELECT status FROM vpn_configurations"))).scalars().one() == "active"
+        assert (await conn.execute(text("SELECT status, attempts FROM panel_provision_tasks"))).one() == ("succeeded", 1)

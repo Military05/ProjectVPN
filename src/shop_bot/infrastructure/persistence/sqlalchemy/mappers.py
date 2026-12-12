@@ -158,7 +158,6 @@ def panel_provision_task_from_row(row: Mapping[str, Any]) -> PanelProvisionTask:
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
         completed_at=row.get("completed_at"),
-        journal_retired_at=row.get("journal_retired_at"),
     )
 
 
@@ -225,4 +224,5 @@ def node_task_from_row(row: Mapping[str, Any]) -> NodeTask:
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
         completed_at=row.get("completed_at"),
+        journal_retired_at=row.get("journal_retired_at"),
     )

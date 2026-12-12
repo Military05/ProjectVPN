@@ -245,6 +245,23 @@ class ServerRepository(Protocol):
     ) -> Row | None: ...
 
 
+class ExpiryScanRepository(Protocol):
+    async def cursor(self) -> int: ...
+
+    async def advance(self, after_id: int) -> None: ...
+
+    async def reserve(self, *, now: datetime, repair: bool, limit: int) -> bool: ...
+
+    async def candidates(
+        self, *, direct: bool, node_ids: frozenset[int], after_id: int,
+        priority: bool, near: datetime, checked_before: datetime, limit: int,
+    ) -> list[int]: ...
+
+    async def summaries(self, ids: list[int]) -> list[Row]: ...
+
+    async def metrics(self, *, now: datetime) -> dict[str, int]: ...
+
+
 class VpnExpiryRepository(Protocol):
     async def busy(self, configuration_id: int, *, now: datetime) -> bool: ...
 
@@ -542,6 +559,7 @@ class UnitOfWork(Protocol):
     servers: ServerRepository
     vpn: VpnRepository
     expiry: VpnExpiryRepository
+    expiry_scan: ExpiryScanRepository
     nodes: NodeRepository
     maintenance: MaintenanceRepository
     audit: AuditRepository

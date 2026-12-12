@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from shop_bot.domain.errors import DomainValidationError
 from shop_bot.domain.vpn.validation import validate_vless_endpoint
+
+
+class ExpiryActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=3, max_length=300)
 
 
 class CreateTariffRequest(BaseModel):

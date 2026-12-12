@@ -24,6 +24,7 @@ from shop_bot.application.use_cases import (
     RevokeVpn,
     SyncNodeStatus,
 )
+from shop_bot.application.use_cases.reconcile_vpn_expiry import ReconcileVpnExpiry
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
 from shop_bot.core.config import Settings, get_settings
 from shop_bot.core.time import utcnow
@@ -51,6 +52,7 @@ class ApplicationServices:
     retire_node_journal_records: RetireNodeJournalRecords
     sync_node_status: SyncNodeStatus
     sync_vpn_expiry: SyncVpnExpiry
+    reconcile_vpn_expiry: ReconcileVpnExpiry
 
 
 @dataclass(slots=True)
@@ -126,13 +128,22 @@ def _build_application_services(
     expiry_policy = ExpiryPolicy(
         settings.vpn_expiry_mode, settings.vpn_expiry_direct, frozenset(settings.vpn_expiry_node_ids),
     )
+    sync_expiry = SyncVpnExpiry(
+        uow_factory=uow_factory, panel_gateway=panel_adapter, node_gateway=node_gateway,
+        job_queue=job_queue, clock=utcnow, policy=expiry_policy,
+        lease_seconds=settings.vpn_expiry_lease_seconds,
+        max_attempts=settings.vpn_expiry_max_attempts,
+        retry_seconds=settings.vpn_expiry_retry_seconds,
+    )
     applications = ApplicationServices(
-        sync_vpn_expiry=SyncVpnExpiry(
-            uow_factory=uow_factory, panel_gateway=panel_adapter, node_gateway=node_gateway,
-            job_queue=job_queue, clock=utcnow, policy=expiry_policy,
-            lease_seconds=settings.vpn_expiry_lease_seconds,
-            max_attempts=settings.vpn_expiry_max_attempts,
-            retry_seconds=settings.vpn_expiry_retry_seconds,
+        sync_vpn_expiry=sync_expiry,
+        reconcile_vpn_expiry=ReconcileVpnExpiry(
+            sync=sync_expiry, revoke=revoke_vpn, scan_size=settings.vpn_expiry_scan_size,
+            reads_per_minute=settings.vpn_expiry_reads_per_minute,
+            repairs_per_minute=settings.vpn_expiry_repairs_per_minute,
+            interval_seconds=settings.vpn_expiry_scan_interval_seconds,
+            priority_seconds=settings.vpn_expiry_priority_interval_seconds,
+            near_hours=settings.vpn_expiry_near_hours,
         ),
         register_user=RegisterBotUser(uow_factory),
         admin=AdminOperations(

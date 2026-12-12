@@ -59,8 +59,24 @@ class AdminOperations:
 
     async def list_vpn_configurations(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
-            rows = await uow.vpn.list_configurations(limit=limit, offset=offset)
-            return [dict(row) for row in rows]
+            rows = [dict(row) for row in await uow.vpn.list_configurations(limit=limit, offset=offset)]
+            if self.expiry_policy.mode != "off":
+                summaries = await uow.expiry_scan.summaries([row["vpn_configuration_id"] for row in rows])
+                active = {
+                    item["vpn_configuration_id"]: item for item in summaries
+                    if self.expiry_policy.includes(item["node_id"])
+                }
+                for row in rows:
+                    if summary := active.get(row["vpn_configuration_id"]):
+                        row["expiry"] = {
+                            "status": summary["expiry_status"] or "unknown",
+                            "paid_until": summary["desired_expires_at"],
+                            "server_until": summary["observed_expires_at"],
+                            "checked_at": summary["observed_at"],
+                            "error": summary["expiry_error"],
+                            "can_repair": self.expiry_policy.mode == "repair",
+                        }
+            return rows
 
     async def list_payment_orders(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:

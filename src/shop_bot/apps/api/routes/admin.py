@@ -8,7 +8,9 @@ from shop_bot.apps.api.deps import get_container
 from shop_bot.apps.api.pagination import set_pagination_headers
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_admin_token
-from shop_bot.schemas.admin import CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest
+from shop_bot.schemas.admin import (
+    CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
+)
 from shop_bot.schemas.bot import TariffResponse
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_token)])
@@ -115,6 +117,35 @@ async def queue_revoke(
     container: ServiceContainer = Depends(get_container),
 ) -> dict[str, int | str]:
     return await container.applications.admin.queue_revoke(vpn_configuration_id)
+
+
+@router.get("/vpn-expiry/metrics")
+async def expiry_metrics(
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, int | str]:
+    return await container.applications.reconcile_vpn_expiry.metrics()
+
+
+@router.post("/vpn-configurations/{vpn_configuration_id}/expiry/check")
+async def check_vpn_expiry(
+    vpn_configuration_id: int, payload: ExpiryActionRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, str]:
+    result = await container.applications.reconcile_vpn_expiry.check(
+        vpn_configuration_id, repair=False, reason=payload.reason,
+    )
+    return {"status": result}
+
+
+@router.post("/vpn-configurations/{vpn_configuration_id}/expiry/retry")
+async def retry_vpn_expiry(
+    vpn_configuration_id: int, payload: ExpiryActionRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, str]:
+    result = await container.applications.reconcile_vpn_expiry.check(
+        vpn_configuration_id, repair=True, reason=payload.reason,
+    )
+    return {"status": result}
 
 
 @router.post("/reconcile")

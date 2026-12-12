@@ -19,6 +19,7 @@ from shop_bot.domain.entities.vpn import (
     VpnDesiredState,
 )
 from shop_bot.domain.repositories.interfaces import UnitOfWork
+from shop_bot.domain.vpn.expiry import ExpiryClient
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,38 +165,69 @@ class RevokeVpn:
             if config_row is None:
                 raise RuntimeError("VPN configuration disappeared while preparing revoke")
 
-            if config_row.get("node_id") is None:
-                task = await self._create_panel_task(
-                    uow,
-                    configuration_id=vpn_configuration_id,
-                    subscription_id=subscription_id,
-                    generation=configuration.generation,
-                    config_row=config_row,
-                    now=now,
-                )
-                if task.id is None:
-                    raise RuntimeError("Panel revoke task was not persisted")
-                return RevokePlan(
-                    vpn_configuration_id=vpn_configuration_id,
-                    panel_task_id=task.id,
-                    should_enqueue=task.status is PanelRevokeTaskStatus.PENDING,
-                )
+            return await self._persist_cleanup(uow, configuration, config_row, now=now)
 
-            task = await self._create_node_task(
+    async def prepare_missing(
+        self, uow: UnitOfWork, client: ExpiryClient, *, now: datetime,
+    ) -> RevokePlan | None:
+        """Caller rechecked the paid right and two independent absence observations."""
+        profile = await uow.vpn.get_entity(client.vpn_configuration_id, for_update=True)
+        if (
+            profile is None or profile.status != VpnConfigurationStatus.ACTIVE
+            or profile.desired_state != VpnDesiredState.ACTIVE
+            or profile.generation != client.vpn_generation
+            or profile.server_endpoint_id != client.server_endpoint_id
+            or profile.client_uuid != client.client_uuid
+        ):
+            return None
+        row = await uow.vpn.get_configuration_with_endpoint(client.vpn_configuration_id)
+        if row is None:
+            return None
+        profile.begin_revoke()
+        await uow.vpn.save_entity(profile)
+        return await self._persist_cleanup(
+            uow, profile, {**row, "local_inbound_id": client.inbound_id}, now=now,
+        )
+
+    async def _persist_cleanup(
+        self, uow: UnitOfWork, configuration: VpnConfiguration,
+        config_row: Mapping[str, Any], *, now: datetime,
+    ) -> RevokePlan:
+        vpn_configuration_id = configuration.id
+        assert vpn_configuration_id is not None
+        subscription_id = configuration.subscription_id
+        if config_row.get("node_id") is None:
+            task = await self._create_panel_task(
                 uow,
-                config_row=config_row,
-                vpn_configuration_id=vpn_configuration_id,
+                configuration_id=vpn_configuration_id,
                 subscription_id=subscription_id,
                 generation=configuration.generation,
+                config_row=config_row,
                 now=now,
             )
             if task.id is None:
-                raise RuntimeError("Node revoke task was not persisted")
+                raise RuntimeError("Panel revoke task was not persisted")
             return RevokePlan(
                 vpn_configuration_id=vpn_configuration_id,
-                node_task_id=task.id,
-                should_enqueue=task.status is NodeTaskStatus.PENDING,
+                panel_task_id=task.id,
+                should_enqueue=task.status is PanelRevokeTaskStatus.PENDING,
             )
+
+        task = await self._create_node_task(
+            uow,
+            config_row=config_row,
+            vpn_configuration_id=vpn_configuration_id,
+            subscription_id=subscription_id,
+            generation=configuration.generation,
+            now=now,
+        )
+        if task.id is None:
+            raise RuntimeError("Node revoke task was not persisted")
+        return RevokePlan(
+            vpn_configuration_id=vpn_configuration_id,
+            node_task_id=task.id,
+            should_enqueue=task.status is NodeTaskStatus.PENDING,
+        )
 
     async def _existing_current_revoke_task(
         self,

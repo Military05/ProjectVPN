@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -13,6 +14,7 @@ import pytest_asyncio
 from sqlalchemy import text
 
 from shop_bot.application.job_names import JobName
+from shop_bot.apps.api.main import create_app
 from shop_bot.apps.api.routes.bot_queries import dashboard_endpoint
 from shop_bot.apps.bot.handlers import _home_screen, _my_vpn_screen
 from shop_bot.apps.node_agent import main as agent
@@ -61,7 +63,7 @@ async def issued(request, engine, customer_factory, checkout_factory, test_clock
         node_agent_idempotency_db_path=str(tmp_path / "expiry.db"), xui_base_url="https://panel.invalid",
         xui_username="test", xui_password=uuid4().hex, xui_inbound_id=1,
         vpn_expiry_mode="repair", vpn_expiry_direct=not via_agent, vpn_expiry_node_ids=[1] if via_agent else [],
-        bot_support_username="fixture_support",
+        bot_support_username="fixture_support", admin_api_token=uuid4().hex,
     )
     panel = PanelModel(test_clock, False)
     _local_http(xui, httpx.MockTransport(panel.handle), monkeypatch)
@@ -305,3 +307,149 @@ async def test_full_refund_fences_inflight_write_until_deletion(issued):
     assert not issued.panel.clients
     assert (await issued.services.sync_vpn_expiry.execute(task_id=task))["status"] == "cancelled"
     assert [row["action"] for row in issued.panel.writes] == ["create", "update", "revoke"]
+
+
+def shift_panel(shop, days):
+    client, = shop.panel.clients.values()
+    client["expiryTime"] += days * 86_400_000
+
+
+@pytest.mark.parametrize("issued", [False, True], indirect=True, ids=["direct", "node"])
+@pytest.mark.parametrize("days", [-3, 5])
+async def test_report_then_repair_drift_once_and_ignore_healthy_client(issued, days):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    repair_policy = scanner.sync.policy
+    scanner.sync.policy = replace(repair_policy, mode="report")
+    shop.clock.advance(hours=7)
+    shift_panel(shop, days)
+    report = await scanner.execute()
+    assert report["mismatch"] == 1
+    assert (await scanner.metrics())["mismatches"] == 1
+    assert len(shop.panel.writes) == 1 and not await shop.due()
+    assert await scanner.check(1, repair=True, reason="report-only") == "disabled"
+    shop.clock.advance(minutes=6)
+    scanner.sync.policy = repair_policy
+    result = await scanner.execute()
+    assert result["queued"] == 1
+    assert await scanner.check(1, repair=True) == "pending"
+    assert len(await shop.due()) == 1
+    await shop.drain()
+    assert (await shop.state()).status == "confirmed"
+    assert len(shop.panel.writes) == 2 and (await scanner.metrics())["mismatches"] == 0
+    shop.clock.advance(hours=7)
+    assert (await scanner.execute())["confirmed"] == 1
+    assert not await shop.due() and len(shop.panel.writes) == 2
+
+
+async def test_outage_and_two_missing_reads_precede_normal_recovery(issued):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    old = (await shop.dashboard()).vpn_configuration
+    last = await shop.state()
+    shop.panel.offline = True
+    assert await scanner.check(1, repair=True) == "expiry_unavailable"
+    assert (await shop.state()).observed_at == last.observed_at
+    shop.panel.offline = False
+    shop.panel.clients.clear()
+    shop.clock.advance(seconds=1)
+    assert await scanner.check(1, repair=True) == "expiry_client_missing"
+    assert not shop.queue.items and not await shop.due()
+    shop.clock.advance(seconds=1)
+    assert await scanner.check(1, repair=True) == "cleanup_required"
+    assert (await shop.dashboard()).vpn_configuration is None
+    assert [item[0] for item in shop.queue.items] == [JobName.DISPATCH_PANEL_REVOKE_TASK]
+    await shop.drain()
+    async with shop.engine.connect() as conn:
+        assert await conn.scalar(text("select status from vpn_configurations")) == "revoked"
+    await shop.services.reconcile_subscriptions.execute()
+    await shop.drain()
+    new = (await shop.dashboard()).vpn_configuration
+    assert new.client_uuid != old.client_uuid
+    assert set(shop.panel.clients) == {new.client_uuid}
+
+
+async def test_persistent_sweep_and_independent_budgets_survive_restart(issued, customer_factory):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    for _ in range(3):
+        await shop.buy(user=await customer_factory())
+        await shop.drain()
+    assert len(shop.panel.clients) == 4
+    for item in shop.panel.clients.values():
+        item["expiryTime"] -= 86400000
+    shop.clock.advance(hours=7)
+    scanner.reads_per_minute, scanner.repairs_per_minute = 2, 1
+    before = shop.panel.reads
+    result = await scanner.execute()
+    assert result["queued"] == result["repair_limit"] == 1 and shop.panel.reads == before + 2
+    async with shop.container.uow() as uow:
+        assert await uow.expiry_scan.cursor() == 2
+    restart = replace(scanner)
+    assert (await restart.execute())["read_limit"] == 1
+    assert shop.panel.reads == before + 2
+    shop.clock.advance(minutes=1)
+    result = await restart.execute()
+    assert result["queued"] == result["repair_limit"] == 1
+    async with shop.container.uow() as uow:
+        assert await uow.expiry_scan.cursor() == 4
+        assert (await uow.expiry.get_state(4)).status == "mismatch"
+    assert len(await shop.due()) == 2
+    await shop.drain()
+    shop.clock.advance(minutes=6)
+    restart.repairs_per_minute = 2
+    assert (await restart.execute())["queued"] == 2
+    await shop.drain()
+    assert (await scanner.metrics())["mismatches"] == 0
+    assert len(shop.panel.writes) == 8
+
+
+async def test_changed_profile_precedes_sweep_and_wrong_inbound_stops_before_io(issued, customer_factory):
+    shop = issued
+    scanner = shop.services.reconcile_vpn_expiry
+    await shop.buy(user=await customer_factory())
+    await shop.drain()
+    shop.clock.advance(minutes=10)
+    async with shop.container.uow() as uow:
+        state = await uow.expiry.get_state(2)
+        assert await uow.expiry.require_read(state, reason="manual_check", now=shop.clock())
+    shop.clock.advance(minutes=6)
+    assert (await scanner.execute())["confirmed"] == 1
+    assert (await shop.state()).observed_at == START
+    async with shop.engine.begin() as conn:
+        await conn.execute(text("update server_endpoints set local_inbound_id='2'"))
+    before = shop.panel.reads
+    assert await scanner.check(1, repair=True) == "expiry_wrong_endpoint"
+    assert shop.panel.reads == before and not await shop.due()
+
+
+async def test_operator_actions_require_reason_have_audit_and_are_read_only_until_retry(issued):
+    shop = issued
+    shift_panel(shop, -1)
+    app = create_app(shop.container.settings)
+    app.state.container = shop.container
+    base = "/admin/vpn-configurations/1/expiry/"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://admin.invalid",
+        headers={"X-Admin-Token": shop.container.settings.admin_api_token},
+    ) as api:
+        assert (await api.post(base+"check", json={"reason": "  "})).status_code == 422
+        assert (await api.post(base+"check", json={"reason": "Сверка продления"})).json() == {"status": "mismatch"}
+        assert not await shop.due() and len(shop.panel.writes) == 1
+        profile, = (await api.get("/admin/vpn-configurations")).json()
+        assert profile["expiry"]["status"] == "mismatch" and profile["expiry"]["can_repair"]
+        assert profile["expiry"]["paid_until"] != profile["expiry"]["server_until"]
+        assert "generation" not in profile and "lease_token" not in profile
+        shop.clock.advance(seconds=1)
+        assert (await api.post(base+"retry", json={"reason": "Обращение клиента"})).json() == {"status": "queued"}
+        metrics = (await api.get("/admin/vpn-expiry/metrics")).json()
+        assert metrics["queued"] == 1 and metrics["mismatches"] == 1
+        await shop.drain()
+        assert (await api.get("/admin/vpn-expiry/metrics")).json()["queued"] == 0
+    async with shop.engine.connect() as conn:
+        records = (await conn.execute(text("""
+            SELECT event_name, payload->>'reason' FROM audit_events
+            WHERE event_name LIKE 'vpn_expiry_%' ORDER BY created_at
+        """))).all()
+        assert records == [("vpn_expiry_check_requested", "Сверка продления"),
+                           ("vpn_expiry_retry_requested", "Обращение клиента")]

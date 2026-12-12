@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     vpn_expiry_lease_seconds: int = Field(default=120, ge=10)
     vpn_expiry_max_attempts: int = Field(default=5, ge=1, le=20)
     vpn_expiry_retry_seconds: int = Field(default=10, ge=1, le=3600)
+    vpn_expiry_scan_size: int = Field(default=100, ge=1, le=1000)
+    vpn_expiry_reads_per_minute: int = Field(default=12, ge=1, le=300)
+    vpn_expiry_repairs_per_minute: int = Field(default=2, ge=0, le=100)
+    vpn_expiry_scan_interval_seconds: int = Field(default=21600, ge=60)
+    vpn_expiry_priority_interval_seconds: int = Field(default=300, ge=60)
+    vpn_expiry_near_hours: int = Field(default=24, ge=1, le=720)
 
     node_request_timeout_seconds: float = 10.0
     node_http_verify_tls: bool = True

@@ -28,6 +28,7 @@
     ["endpoints", "/admin/server-endpoints"],
     ["subscriptions", "/admin/subscriptions"],
     ["vpn", "/admin/vpn-configurations"],
+    ["expiry", "/admin/vpn-expiry/metrics"],
     ["payments", "/admin/payment-orders"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
@@ -365,6 +366,8 @@
       }),
       markPaid: () => markPaymentPaid(Number(id)),
       provision: () => provisionSubscription(Number(id)),
+      checkExpiry: () => openExpiryDialog(Number(id), "check"),
+      retryExpiry: () => openExpiryDialog(Number(id), "retry"),
       revokeVpn: () => revokeVpnConfiguration(Number(id)),
       syncNode: () => syncNode(Number(id)),
       dispatchTask: () => dispatchTask(Number(id)),
@@ -885,6 +888,81 @@
     `;
   }
 
+  function expiryMetrics() {
+    const metrics = state.data.expiry;
+    if (!metrics?.mode || metrics.mode === "off") return "";
+    const minutes = Math.ceil(Number(metrics.oldest_seconds || 0) / 60);
+    return `<section class="grid-4 expiry-metrics" aria-label="Сверка сроков VPN">
+      ${statCard("Расхождения", metrics.mismatches, metrics.mode === "report" ? "Только наблюдение" : "Исправление на выбранных узлах")}
+      ${statCard("Без подтверждения", metrics.unverified, `Ошибок проверки — ${metrics.errors}`)}
+      ${statCard("В очереди", metrics.queued, metrics.queued ? `Старейшая задача ждёт ${minutes} мин` : "Нет ожидающих задач")}
+      ${statCard("Повторные попытки", metrics.retries, `Всего неудачных задач — ${metrics.failed}`)}
+    </section>`;
+  }
+
+  function expiryMessage(status) {
+    const messages = {
+      confirmed: "Сроки совпадают",
+      queued: "Сроки различаются. Задача на исправление создана.",
+      pending: "Обновление уже в очереди",
+      recheck: "Требуется сверка",
+      unknown: "Срок не проверен",
+      mismatch: "Сроки различаются",
+      expiry_mismatch: "Сроки различаются",
+      disabled: "Для этой точки действие выключено",
+      stale: "Данные изменились во время сверки. Обновите страницу.",
+      inactive: "Профиль больше не активен",
+      missing: "Профиль не найден",
+      no_access: "Нет оплаченного периода",
+      cleanup_required: "Отсутствие подтверждено. Запущена проверка отзыва.",
+      expiry_unavailable: "Нет ответа от сервера",
+      expiry_unsupported: "Требуется обновить агент или панель",
+      expiry_unknown: "Сервер не вернул точный срок",
+      expiry_wrong_endpoint: "Точка выдачи не совпадает",
+      expiry_client_missing: "Клиент не найден на сервере",
+      expiry_client_ambiguous: "Найдено несколько клиентов",
+      expiry_client_disabled: "Клиент отключён на сервере",
+      expiry_client_changed: "Параметры клиента изменились",
+      expiry_stale: "Сервер отклонил устаревшее задание",
+      expiry_unverified: "Сервер не подтвердил запись",
+      expiry_busy: "Сервер занят",
+      read_limit: "Лимит чтений исчерпан. Повторите через минуту.",
+      repair_limit: "Лимит исправлений исчерпан. Повторите позже.",
+    };
+    return Object.hasOwn(messages, status) ? messages[status] : "Требуется проверка";
+  }
+
+  function expiryCell(item) {
+    if (!item) return smallDetails("Сверка выключена");
+    const paid = item.paid_until ? formatTermDate(item.paid_until) : "—";
+    const seen = item.server_until ? formatTermDate(item.server_until) : "нет данных";
+    const hint = item.checked_at ? `Последняя успешная сверка ${formatTermDate(item.checked_at)}` : "Успешных проверок пока нет";
+    return `<div class="expiry-term" title="${escapeAttr(hint)}">
+      ${titleCell(item.paid_until ? `Оплачено до ${paid}` : "Оплаченный срок неизвестен", `На сервере — ${seen}`)}
+    </div>`;
+  }
+
+  function expiryStatus(row) {
+    const item = row.expiry;
+    if (!item) return badge(row.status);
+    const status = item.status === "pending" ? "pending" : item.error || item.status;
+    const tone = status === "confirmed" ? "success" : status === "pending" ? "info" : "warning";
+    return `${badge(row.status)}<span class="expiry-note expiry-${tone}">${escapeHtml(expiryMessage(status))}</span>`;
+  }
+
+  function vpnActions(row) {
+    if (!["active", "provisioning"].includes(row.status)) return smallDetails("Нет действий");
+    const id = Number(row.vpn_configuration_id);
+    const item = row.expiry;
+    const pending = item?.status === "pending";
+    const canRetry = item?.can_repair && !pending && (item.error || ["mismatch", "recheck"].includes(item.status));
+    return `<div class="cell-actions">
+      ${item && !pending ? `<button type="button" class="btn btn-secondary btn-sm" data-action="checkExpiry" data-id="${id}">Сверить</button>` : ""}
+      ${canRetry ? `<button type="button" class="btn btn-primary btn-sm" data-action="retryExpiry" data-id="${id}">Повторить</button>` : ""}
+      <button class="btn btn-danger btn-sm" type="button" data-action="revokeVpn" data-id="${id}">Отозвать</button>
+    </div>`;
+  }
+
   function renderVpn() {
     const rows = applySearchAndStatus("vpn", data("vpn"), (row) => [
       row.vpn_configuration_id,
@@ -895,23 +973,25 @@
       row.remote_client_ref,
     ].join(" "));
     return `
-      ${pageHeader({
-        title: "VPN-конфиги",
-        description: "Ключи читаются как управляемые сущности: статус, endpoint и безопасное действие отзыва.",
-        actions: `<a class="btn btn-secondary" href="#/subscriptions">К подпискам</a>`,
-      })}
+      <div class="page-header expiry-header">
+        <div>
+          <h2 class="card-title">Сроки доступа</h2>
+          <p class="muted">Сравните оплаченный срок с последними данными сервера.</p>
+        </div>
+        <a class="btn btn-secondary" href="#/subscriptions">К подпискам</a>
+      </div>
+      ${expiryMetrics()}
       ${filterBar("vpn", { placeholder: "Поиск по UUID, подписке, имени", statusOptions: statusOptions(["all", "active", "provisioning", "revoked", "expired", "disabled"]) })}
       ${renderTable({
         route: "vpn",
         rows,
         empty: emptyState("На текущей странице VPN-конфиги не найдены", "Измените фильтр или перейдите на соседнюю страницу.", "⌘"),
         columns: [
-          { label: "Конфиг", render: (row) => titleCell(row.display_name || `config #${row.vpn_configuration_id}`, `subscription #${row.subscription_id}`) },
-          { label: "UUID", render: (row) => copyableText(row.client_uuid) },
-          { label: "Endpoint", render: (row) => `#${escapeHtml(row.server_endpoint_id)}` },
-          { label: "Статус", render: (row) => badge(row.status) },
-          { label: "Создан", render: (row) => formatDateTime(row.created_at) },
-          { label: "Действия", render: (row) => row.status === "active" || row.status === "provisioning" ? `<button class="btn btn-danger btn-sm" type="button" data-action="revokeVpn" data-id="${row.vpn_configuration_id}">Отозвать</button>` : `<span class="muted">Нет действий</span>` },
+          { label: "Профиль", render: (row) => titleCell(row.display_name || `VPN #${row.vpn_configuration_id}`, `Подписка #${row.subscription_id} · Точка #${row.server_endpoint_id}`) },
+          { label: "UUID", render: (row) => copyableText(row.client_uuid) + (row.created_at ? smallDetails("Создан " + formatTermDate(row.created_at)) : "") },
+          { label: "Статус", render: expiryStatus },
+          { label: "Срок доступа", render: (row) => expiryCell(row.expiry) },
+          { label: "Действия", render: vpnActions },
         ],
       })}
     `;
@@ -1326,6 +1406,42 @@
     });
   }
 
+  function openExpiryDialog(id, action) {
+    const retry = action === "retry";
+    openDialog({
+      title: `${retry ? "Повторить обновление" : "Сверить срок"} · VPN #${id}`,
+      subtitle: retry
+        ? "Сначала проверим данные. При расхождении поставим обновление в очередь. Повторное подтверждение отсутствия клиента запустит восстановление."
+        : "Проверим срок на сервере и сохраним результат. Параметры клиента останутся прежними.",
+      body: `<form id="expiry-form" class="stack" novalidate>
+        ${field("reason", "Причина", "text", {
+          placeholder: "Например, обращение клиента после продления",
+          required: true, maxlength: "300", help: "Причина попадёт в журнал. Не указывайте ключи и пароли.",
+        })}
+      </form>`,
+      footer: `<button class="btn btn-ghost" type="button" data-dialog-close>Отмена</button>
+        <button class="btn btn-primary" type="submit" form="expiry-form">${retry ? "Повторить" : "Сверить"}</button>`,
+      onMount: (root) => {
+        const form = $("#expiry-form", root);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const reason = form.elements.reason.value.trim();
+          if (showFormErrors(form, reason.length < 3 ? { reason: "Укажите причину от 3 до 300 символов." } : {})) return;
+          await submitDialogForm(form, async () => {
+            const result = await apiRequest(`/admin/vpn-configurations/${id}/expiry/${action}`, {
+              method: "POST", body: JSON.stringify({ reason }),
+            });
+            closeDialog();
+            await loadAllData();
+            renderRoute();
+            const ok = ["confirmed", "queued", "pending"].includes(result.status);
+            showToast(ok ? "success" : "warning", `VPN #${id}`, expiryMessage(result.status));
+          });
+        });
+      },
+    });
+  }
+
   function revokeVpnConfiguration(vpnConfigurationId) {
     confirmServerAction({
       title: `Отозвать VPN-конфиг #${vpnConfigurationId}?`,
@@ -1445,7 +1561,7 @@
     const clientPage = serverPaginated ? null : paginate(route, rows);
     const pageRows = clientPage ? clientPage.pageRows : rows;
     return `
-      <div class="card table-card">
+      <div class="card table-card${route === "vpn" ? " vpn-table" : ""}">
         <div class="table-scroll">
           <table class="data-table">
             <thead>

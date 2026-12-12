@@ -342,6 +342,30 @@ vpn_expiry_states = Table(
     ),
 )
 
+vpn_expiry_scan = Table(
+    "vpn_expiry_scan",
+    metadata,
+    Column("scan_id", Integer, primary_key=True, autoincrement=False),
+    Column("after_id", BigInteger, nullable=False, server_default=text("0")),
+    Column("window_start", DateTime(timezone=True), nullable=False),
+    Column("reads", Integer, nullable=False, server_default=text("0")),
+    Column("repairs", Integer, nullable=False, server_default=text("0")),
+    CheckConstraint("scan_id = 1", name="singleton"),
+    CheckConstraint("after_id >= 0 AND reads >= 0 AND repairs >= 0", name="nonnegative"),
+)
+Index(
+    "idx_vpn_expiry_states_priority", vpn_expiry_states.c.status, vpn_expiry_states.c.updated_at,
+    vpn_expiry_states.c.vpn_configuration_id,
+)
+Index(
+    "idx_vpn_expiry_states_deadline", vpn_expiry_states.c.desired_expires_at,
+    vpn_expiry_states.c.vpn_configuration_id,
+)
+Index(
+    "idx_vpn_expiry_active", vpn_configurations.c.vpn_configuration_id,
+    postgresql_where=text("status = 'active' AND desired_state = 'active'"),
+)
+
 vpn_expiry_tasks = Table(
     "vpn_expiry_tasks",
     metadata,

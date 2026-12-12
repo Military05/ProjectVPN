@@ -161,7 +161,12 @@ class XuiClient:
             raise RuntimeError("Unexpected XUI inbound during revocation")
         clients = _configured_clients(inbound)
         if not clients:
-            return False
+            # Empty, well-formed settings are authoritative for a cleanup of
+            # an already missing profile. A malformed response is not evidence.
+            settings = inbound.get("settings")
+            if isinstance(settings, str):
+                settings = json.loads(settings)
+            return isinstance(settings, dict) and settings.get("clients") == []
         if len(clients) != 1 or clients[0].get("id") != client_uuid:
             return False
         if clients[0].get("enable") is not False:

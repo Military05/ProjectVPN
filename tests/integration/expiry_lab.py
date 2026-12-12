@@ -66,7 +66,9 @@ class PanelModel:
             self.writes.append({"time": self.clock(), "action": "update", **client})
             return httpx.Response(200, json={"success": True})
         if request.method == "POST" and path.startswith("/panel/api/inbounds/1/delClient/"):
-            client = self.clients.pop(path.rsplit("/", 1)[-1])
+            client = self.clients.pop(path.rsplit("/", 1)[-1], None)
+            if client is None:
+                return httpx.Response(404, json={"success": False})
             self.writes.append({"time": self.clock(), "action": "revoke", **client})
             return httpx.Response(200, json={"success": True})
         self.unexpected.append(f"{request.method} {path}")

@@ -11,6 +11,9 @@ class AuditEventName(StrEnum):
     REFUND_ENTITLEMENT_RECONCILIATION_REQUIRED = (
         "refund_entitlement_reconciliation_required"
     )
+    VPN_EXPIRY_CHECK_REQUESTED = "vpn_expiry_check_requested"
+    VPN_EXPIRY_RETRY_REQUESTED = "vpn_expiry_retry_requested"
+    VPN_EXPIRY_RECOVERY_STARTED = "vpn_expiry_recovery_started"
     VPN_CONFIGURATION_CREATED = "vpn_configuration_created"
     VPN_CONFIGURATION_ACTIVATED = "vpn_configuration_activated"
     VPN_CONFIGURATION_REVOKED = "vpn_configuration_revoked"

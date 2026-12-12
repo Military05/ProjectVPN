@@ -12,6 +12,7 @@ def test_required_tables_exist_in_metadata() -> None:
         "server_endpoints",
         "vpn_configurations",
         "vpn_expiry_states",
+        "vpn_expiry_scan",
         "vpn_expiry_tasks",
         "payment_orders",
         "payment_attempts",

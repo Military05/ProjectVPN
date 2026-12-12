@@ -1262,3 +1262,115 @@ code {
 .skeleton-h-table {
   height: 340px;
 }
+
+.expiry-term {
+  min-width: 13rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.expiry-note {
+  display: block;
+  max-width: 15rem;
+  margin-top: var(--space-2);
+  font-size: 0.83rem;
+  line-height: 1.4;
+}
+
+.expiry-success { color: var(--color-success); }
+.expiry-info { color: var(--color-info); }
+.expiry-warning { color: var(--color-warning); }
+
+.expiry-header {
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+
+.expiry-header p {
+  margin: var(--space-1) 0 0;
+}
+
+.expiry-metrics {
+  margin-bottom: var(--space-5);
+}
+
+.expiry-term .cell-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+@media (max-width: 920px) {
+  .expiry-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+
+  .expiry-metrics .stat-card {
+    padding: var(--space-3);
+  }
+
+  .expiry-metrics .stat-label,
+  .expiry-metrics .stat-note {
+    font-size: 0.78rem;
+  }
+
+  .expiry-header {
+    display: flex;
+  }
+
+  .expiry-header .btn {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .vpn-table .data-table,
+  .vpn-table tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .vpn-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .vpn-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .vpn-table .data-table td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .vpn-table td:nth-child(3) {
+    grid-area: 1 / 2;
+    text-align: right;
+    max-width: 9rem;
+  }
+
+  .vpn-table td:nth-child(2),
+  .vpn-table td:nth-child(4),
+  .vpn-table td:nth-child(5) {
+    grid-column: 1 / -1;
+  }
+
+  .vpn-table .expiry-term .cell-title {
+    white-space: normal;
+  }
+
+  .vpn-table .cell-actions {
+    display: flex;
+    justify-content: flex-start;
+  }
+}

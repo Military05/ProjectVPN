@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -74,7 +75,7 @@ async def test_xui_add_rejects_malformed_or_logical_failure(monkeypatch: pytest.
     with pytest.raises(RuntimeError):
         await XuiClient(settings()).add_client(
             inbound_id=7, client_uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            email="client", flow=None, expires_at=None,
+            email="client", flow=None, expires_at=datetime(2027, 1, 1, tzinfo=UTC),
         )
 
 
@@ -90,7 +91,9 @@ async def test_xui_add_propagates_exact_expiry_milliseconds(monkeypatch: pytest.
     _, url, kwargs = ScriptedClient.calls[1]
     assert url.endswith("/panel/api/inbounds/addClient")
     assert kwargs["json"]["id"] == 7
-    assert kwargs["json"]["settings"]["clients"][0]["expiryTime"] == 1787229296789
+    client, = json.loads(kwargs["json"]["settings"])["clients"]
+    assert client["expiryTime"] == 1787229296789
+    assert client["enable"] is True
 
 
 @pytest.mark.asyncio
@@ -119,3 +122,19 @@ def test_xui_metrics_use_real_enabled_clients_and_traffic() -> None:
         "clientStats": [{"up": 10, "down": 20}, {"up": "3", "down": "4"}],
     }
     assert inbound_metrics(inbound) == (2, 13, 24)
+
+
+async def test_last_panel_client_is_disabled_but_not_reported_deleted(monkeypatch):
+    monkeypatch.setattr(xui_module.httpx, "AsyncClient", ScriptedClient)
+    row = {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "enable": True, "limitIp": 2, "expiryTime": 500}
+    disabled = {**row, "enable": False}
+    ScriptedClient.reset([
+        ("POST", Response({"success": True})),
+        ("POST", Response({"success": False, "msg": "no client remained in Inbound"})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": [row]}}})),
+        ("POST", Response({"success": True})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": [disabled]}}})),
+    ])
+    assert not await XuiClient(settings()).delete_client(inbound_id=7, client_uuid=row["id"])
+    assert json.loads(ScriptedClient.calls[3][2]["json"]["settings"]) == {"clients": [disabled]}
+    assert not ScriptedClient.scripts

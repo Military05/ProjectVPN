@@ -24,6 +24,14 @@ def as_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def expiry_matches(desired: datetime, observed: datetime) -> bool:
+    """Compare exact UTC values, allowing the panel to truncate to a millisecond."""
+    desired = as_utc(desired)
+    return observed == desired or observed == desired.replace(
+        microsecond=desired.microsecond // 1000 * 1000,
+    )
+
+
 def _status(desired: datetime | None, observed: datetime | None) -> ExpiryStatus:
     if desired is None:
         return ExpiryStatus.NO_ACCESS

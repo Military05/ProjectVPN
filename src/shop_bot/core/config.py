@@ -84,7 +84,7 @@ class Settings(BaseSettings):
     node_agent_display_name: str = "Demo node"
     node_agent_key_id: str = "default"
     node_agent_shared_secret: str = "change-me-node-secret"
-    node_agent_version: str = "1.0.0"
+    node_agent_version: str = "1.1.0"
     node_agent_runtime_mode: Literal["stub", "xui"] = "stub"
     node_agent_inbound_id: str = "main-vless"
     node_agent_status_max_clients: int = 500

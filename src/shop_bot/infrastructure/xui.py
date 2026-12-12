@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from weakref import WeakValueDictionary
 from typing import Any
 
 import httpx
+from httpx import HTTPError, HTTPStatusError
 
 from shop_bot.core.config import Settings
+from shop_bot.domain.vpn.expiry import (
+    ExpiryClient, ExpiryFailure, ExpiryIssue, ExpiryReading, UpdateClient,
+)
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_LOCKS: WeakValueDictionary[tuple[str, int], asyncio.Lock] = WeakValueDictionary()
 
 
 class XuiClient:
@@ -53,19 +63,74 @@ class XuiClient:
             "id": client_uuid,
             "email": email,
             "flow": flow or "",
+            "enable": True,
             "expiryTime": expiry_ms,
         }
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             await self._login(client)
             response = await client.post(
                 f"{self.base_url}/panel/api/inbounds/addClient",
-                json={"id": inbound_id, "settings": {"clients": [client_payload]}},
+                json=_client_payload(inbound_id, client_payload),
             )
             response.raise_for_status()
             self._validated_body(response)
 
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
+        return await self._sync_expiry(client, None)
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading:
+        return await self._sync_expiry(update.client, _expiry_milliseconds(update.expires_at))
+
+    async def _sync_expiry(self, ref: ExpiryClient, target: int | None) -> ExpiryReading:
+        try:
+            inbound_id = inbound_numeric_id(ref.inbound_id)
+        except RuntimeError as exc:
+            raise ExpiryFailure(ExpiryIssue.WRONG_ENDPOINT) from exc
+        # Older panels replace a whole client object. Serialize the read/modify/read
+        # sequence, including callers using different adapter instances.
+        lock = _LOCKS.setdefault((self.base_url, inbound_id), asyncio.Lock())
+        try:
+            async with lock, httpx.AsyncClient(timeout=self.timeout) as session:
+                await self._login(session)
+                inbound = await self._get_inbound_with_client(session, inbound_id)
+                current = _expiry_client(inbound, ref, inbound_id)
+                previous = _expiry_time(current)
+                if target is None:
+                    return ExpiryReading(ref, previous)
+                if current["expiryTime"] == target:
+                    return ExpiryReading(ref, previous, "unchanged")
+                changed = {**current, "expiryTime": target}
+                failure = ExpiryIssue.UNVERIFIED
+                try:
+                    response = await session.post(
+                        f"{self.base_url}/panel/api/inbounds/updateClient/{ref.client_uuid}",
+                        json=_client_payload(inbound_id, changed),
+                    )
+                    response.raise_for_status()
+                    self._validated_body(response)
+                except HTTPStatusError as exc:
+                    if exc.response.status_code in (404, 405):
+                        failure = ExpiryIssue.UNSUPPORTED
+                except (HTTPError, RuntimeError):
+                    # An interrupted response may follow a committed write.
+                    pass
+                inbound = await self._get_inbound_with_client(session, inbound_id)
+                after = _expiry_client(inbound, ref, inbound_id)
+                observed = _expiry_time(after)
+                if any(after.get(k) != v for k, v in current.items()
+                       if k not in ("expiryTime", "updated_at")):
+                    raise ExpiryFailure(ExpiryIssue.CHANGED)
+                if after["expiryTime"] != target:
+                    raise ExpiryFailure(failure)
+                return ExpiryReading(ref, observed, "updated")
+        except ExpiryFailure:
+            raise
+        except (HTTPError, RuntimeError) as exc:
+            raise ExpiryFailure(ExpiryIssue.UNAVAILABLE) from exc
+
     async def delete_client(self, *, inbound_id: int, client_uuid: str) -> bool:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        lock = _LOCKS.setdefault((self.base_url, inbound_id), asyncio.Lock())
+        async with lock, httpx.AsyncClient(timeout=self.timeout) as client:
             await self._login(client)
             response = await client.post(
                 f"{self.base_url}/panel/api/inbounds/{inbound_id}/delClient/{client_uuid}"
@@ -78,11 +143,42 @@ class XuiClient:
                     return True
                 except RuntimeError as exc:
                     text = str(exc).lower()
+                    if "no client remained in inbound" in text:
+                        return await self._disable_last_client(client, inbound_id, client_uuid)
                     ambiguous = any(token in text for token in ("not found", "not exist", "does not exist"))
                     if not ambiguous:
                         raise
             inbound = await self._get_inbound_with_client(client, inbound_id)
             return not _inbound_contains_uuid(inbound, client_uuid)
+
+    async def _disable_last_client(
+        self, session: httpx.AsyncClient, inbound_id: int, client_uuid: str,
+    ) -> bool:
+        # 3x-ui v2 refuses to delete the last client. Stop access immediately,
+        # but leave physical deletion pending until absence can be verified.
+        inbound = await self._get_inbound_with_client(session, inbound_id)
+        if inbound.get("id") != inbound_id:
+            raise RuntimeError("Unexpected XUI inbound during revocation")
+        clients = _configured_clients(inbound)
+        if not clients:
+            return False
+        if len(clients) != 1 or clients[0].get("id") != client_uuid:
+            return False
+        if clients[0].get("enable") is not False:
+            response = await session.post(
+                f"{self.base_url}/panel/api/inbounds/updateClient/{client_uuid}",
+                json=_client_payload(inbound_id, {**clients[0], "enable": False}),
+            )
+            response.raise_for_status()
+            self._validated_body(response)
+            inbound = await self._get_inbound_with_client(session, inbound_id)
+            if inbound.get("id") != inbound_id:
+                raise RuntimeError("Unexpected XUI inbound during revocation")
+            matched = [item for item in _configured_clients(inbound) if item.get("id") == client_uuid]
+            if any(item.get("enable") is not False for item in matched):
+                raise RuntimeError("XUI client remained enabled after revocation")
+            return False
+        return False
 
     async def get_inbound(self, *, inbound_id: int) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -99,6 +195,52 @@ class XuiClient:
         if not isinstance(obj, dict):
             raise RuntimeError("XUI inbound response is missing object payload")
         return obj
+
+
+def _client_payload(inbound_id: int, client: dict[str, Any]) -> dict[str, Any]:
+    # The v2 panel decodes settings as a JSON string inside the request object.
+    return {"id": inbound_id, "settings": json.dumps({"clients": [client]})}
+
+
+def _expiry_client(
+    inbound: dict[str, Any], ref: ExpiryClient, inbound_id: int,
+) -> dict[str, Any]:
+    if type(inbound.get("id")) is not int or inbound["id"] != inbound_id:
+        raise ExpiryFailure(ExpiryIssue.WRONG_ENDPOINT)
+    if inbound.get("enable", True) is not True:
+        raise ExpiryFailure(ExpiryIssue.DISABLED)
+    settings = inbound.get("settings")
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except ValueError as exc:
+            raise ExpiryFailure(ExpiryIssue.INVALID) from exc
+    if not isinstance(settings, dict) or not isinstance(settings.get("clients"), list):
+        raise ExpiryFailure(ExpiryIssue.INVALID)
+    clients = settings["clients"]
+    if any(not isinstance(item, dict) or not item.get("id") for item in clients):
+        raise ExpiryFailure(ExpiryIssue.INVALID)
+    matches = [item for item in clients if str(item["id"]).lower() == str(ref.client_uuid)]
+    if not matches:
+        raise ExpiryFailure(ExpiryIssue.MISSING)
+    if len(matches) != 1:
+        raise ExpiryFailure(ExpiryIssue.AMBIGUOUS)
+    client = matches[0]
+    if client.get("enable") is not True:
+        raise ExpiryFailure(ExpiryIssue.DISABLED)
+    if not client.get("email") or client["id"] != str(ref.client_uuid):
+        raise ExpiryFailure(ExpiryIssue.INVALID)
+    return client
+
+
+def _expiry_time(client: dict[str, Any]) -> datetime:
+    value = client.get("expiryTime")
+    if type(value) is not int or value <= 0:
+        raise ExpiryFailure(ExpiryIssue.INVALID)
+    try:
+        return _EPOCH + timedelta(milliseconds=value)
+    except OverflowError as exc:
+        raise ExpiryFailure(ExpiryIssue.INVALID) from exc
 
 
 def inbound_metrics(inbound: dict[str, Any]) -> tuple[int, int, int]:
@@ -150,7 +292,7 @@ def _nonnegative_int(value: Any) -> int:
 
 def _expiry_milliseconds(value: datetime | str | None) -> int:
     if value is None:
-        return 0
+        raise RuntimeError("Missing XUI client expiry")
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -158,7 +300,10 @@ def _expiry_milliseconds(value: datetime | str | None) -> int:
             raise RuntimeError("Invalid XUI client expiry timestamp") from exc
     if value.tzinfo is None or value.utcoffset() is None:
         raise RuntimeError("XUI client expiry must be timezone-aware")
-    return int(value.astimezone(UTC).timestamp() * 1000)
+    millis = (value.astimezone(UTC) - _EPOCH) // timedelta(milliseconds=1)
+    if millis <= 0:
+        raise RuntimeError("XUI client expiry must be positive")
+    return millis
 
 
 def inbound_numeric_id(raw: Any) -> int:

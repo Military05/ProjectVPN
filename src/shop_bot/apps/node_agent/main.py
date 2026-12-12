@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(
         title="vless-shopbot node agent",
-        version="1.0.0",
+        version="1.1.0",
         default_response_class=ORJSONResponse,
         lifespan=lifespan,
     )

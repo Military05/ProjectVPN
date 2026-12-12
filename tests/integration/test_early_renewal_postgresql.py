@@ -75,12 +75,23 @@ class PanelModel:
         if request.method == "POST" and path == "/panel/api/inbounds/addClient":
             payload = json.loads(request.content)
             assert payload["id"] == 1
-            client, = payload["settings"]["clients"]
+            client, = json.loads(payload["settings"])["clients"]
             assert client["id"] not in self.clients
             self.clients[client["id"]] = client
             self.writes.append({"time": self.clock(), "action": "create", **client})
             self.pending.set()
             await asyncio.wait_for(self.release.wait(), timeout=8)
+            return httpx.Response(200, json={"success": True})
+        if request.method == "POST" and path.startswith("/panel/api/inbounds/updateClient/"):
+            payload = json.loads(request.content)
+            assert payload["id"] == 1
+            client, = json.loads(payload["settings"])["clients"]
+            assert path.rsplit("/", 1)[-1] == client["id"]
+            original = self.clients[client["id"]]
+            assert client == {**original, "expiryTime": client["expiryTime"]}
+            assert client["expiryTime"] != original["expiryTime"]
+            self.clients[client["id"]] = client
+            self.writes.append({"time": self.clock(), "action": "update", **client})
             return httpx.Response(200, json={"success": True})
         self.unexpected.append(f"{request.method} {path}")
         raise AssertionError(f"Unexpected panel operation {request.method} {path}")

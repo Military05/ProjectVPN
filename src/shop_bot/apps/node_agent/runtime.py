@@ -5,12 +5,16 @@ from typing import Any, Protocol
 
 import httpx
 
-
 from shop_bot.core.config import Settings
 from shop_bot.core.time import utcnow
+from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading, UpdateClient
+from shop_bot.infrastructure.expiry_stub import stub_read, stub_update
 
 
 class NodeRuntime(Protocol):
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading: ...
+    async def update_client(self, update: UpdateClient) -> ExpiryReading: ...
+
     async def provision_client(self, payload: dict[str, Any]) -> dict[str, Any]:
         ...
 
@@ -34,6 +38,12 @@ class NodeRuntime(Protocol):
 class StubNodeRuntime:
     settings: Settings
     clients: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
+        return stub_read(self.clients, client)
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading:
+        return stub_update(self.clients, update)
 
     async def provision_client(self, payload: dict[str, Any]) -> dict[str, Any]:
         client_uuid = str(payload["client_uuid"])
@@ -102,6 +112,14 @@ class StubNodeRuntime:
 @dataclass(slots=True)
 class XuiNodeRuntime:
     settings: Settings
+
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
+        from shop_bot.infrastructure.xui import XuiClient
+        return await XuiClient(self.settings).read_expiry(client)
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading:
+        from shop_bot.infrastructure.xui import XuiClient
+        return await XuiClient(self.settings).update_client(update)
 
     async def health(self) -> dict[str, Any]:
         return _health_payload(self.settings)
@@ -201,7 +219,10 @@ def _health_payload(settings: Settings) -> dict[str, Any]:
 def _capabilities_payload(settings: Settings, *, xui: bool) -> dict[str, Any]:
     return {
         "node_id": settings.node_agent_node_key,
-        "supports": {"provision_client": True, "revoke_client": True, "metrics": True, "xui": xui, "direct_xray": False},
+        "supports": {
+            "provision_client": True, "revoke_client": True, "read_client_expiry": True,
+            "update_client": True, "metrics": True, "xui": xui, "direct_xray": False,
+        },
         "protocols": [settings.node_agent_protocol],
         "transports": [settings.node_agent_transport_type or "tcp"],
         "security": [settings.node_agent_security or "none"],

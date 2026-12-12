@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 from shop_bot.application.job_names import JobName
 from shop_bot.domain.node_health import NodeHealthSnapshot
+from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading, UpdateClient
 from shop_bot.domain.payments.models import NormalizedWebhookEvent, PaymentIntent
 
 
@@ -28,12 +29,24 @@ class JobQueue(Protocol):
 
 
 class PanelGateway(Protocol):
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading: ...
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading: ...
+
     async def provision(self, payload: dict[str, Any]) -> None: ...
 
     async def revoke(self, payload: dict[str, Any]) -> None: ...
 
 
 class NodeGateway(Protocol):
+    async def read_expiry(
+        self, *, node: Mapping[str, Any], credential: Mapping[str, Any], client: ExpiryClient,
+    ) -> ExpiryReading: ...
+
+    async def update_client(
+        self, *, node: Mapping[str, Any], credential: Mapping[str, Any], update: UpdateClient,
+    ) -> ExpiryReading: ...
+
     async def get_snapshot(
         self,
         *,

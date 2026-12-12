@@ -1,29 +1,49 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from shop_bot.core.config import Settings
+from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading, UpdateClient
+from shop_bot.infrastructure.expiry_stub import stub_read, stub_update
 from shop_bot.infrastructure.xui import XuiClient, inbound_numeric_id
 
 
 class PanelAdapter(Protocol):
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading: ...
+    async def update_client(self, update: UpdateClient) -> ExpiryReading: ...
     async def provision(self, payload: dict[str, Any]) -> None: ...
     async def revoke(self, payload: dict[str, Any]) -> None: ...
 
 
 @dataclass(slots=True)
 class StubPanelAdapter:
+    clients: dict[str, dict[str, Any]] = field(default_factory=dict)
+
     async def provision(self, payload: dict[str, Any]) -> None:
-        return None
+        self.clients.setdefault(str(payload["client_uuid"]), {
+            **payload, "inbound_id": str(payload["xui_inbound_id"]),
+        })
 
     async def revoke(self, payload: dict[str, Any]) -> None:
-        return None
+        self.clients.pop(str(payload["client_uuid"]), None)
+
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
+        return stub_read(self.clients, client)
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading:
+        return stub_update(self.clients, update)
 
 
 @dataclass(slots=True)
 class XuiPanelAdapter:
     settings: Settings
+
+    async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
+        return await XuiClient(self.settings).read_expiry(client)
+
+    async def update_client(self, update: UpdateClient) -> ExpiryReading:
+        return await XuiClient(self.settings).update_client(update)
 
     async def provision(self, payload: dict[str, Any]) -> None:
         client = XuiClient(self.settings)

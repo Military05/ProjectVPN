@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from hashlib import sha256
 from typing import Any, Literal
 
@@ -7,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from shop_bot.domain.entities.node import PROVISION_SUCCESS_STATUSES, REVOKE_SUCCESS_STATUSES
+from shop_bot.domain.errors import DomainValidationError
+from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryFailure, ExpiryIssue, UpdateClient
 from shop_bot.infrastructure.nodes.auth import (
     NodeAuthError,
     VerifiedNodeRequest,
@@ -15,6 +18,9 @@ from shop_bot.infrastructure.nodes.auth import (
 from shop_bot.infrastructure.nodes.idempotency import JournalClaimKind
 from shop_bot.schemas.nodes import (
     AgentCapabilitiesResponse,
+    AgentExpiryRequest,
+    AgentExpiryResponse,
+    AgentUpdateRequest,
     AgentHealthResponse,
     AgentOperationResponse,
     AgentProvisionRequest,
@@ -233,3 +239,81 @@ async def _execute_operation(
             error=f"{type(exc).__name__}: {exc}",
         )
         raise
+
+
+def _expiry_identity(
+    payload: AgentExpiryRequest, verified: VerifiedNodeRequest, request: Request,
+) -> ExpiryClient:
+    ref = payload.client.to_domain()
+    key = ref.idempotency_key
+    if not isinstance(payload, AgentUpdateRequest):
+        key = f"read:{key}"
+    if verified.idempotency_key != key or payload.idempotency_key != key:
+        raise HTTPException(status_code=400, detail="Invalid expiry idempotency key")
+    settings = request.app.state.settings
+    if settings.node_agent_runtime_mode == "xui" and ref.inbound_id != str(settings.node_agent_xui_inbound_id):
+        raise HTTPException(status_code=409, detail=ExpiryIssue.WRONG_ENDPOINT)
+    return ref
+
+
+def _expiry_exception(issue: ExpiryIssue) -> HTTPException:
+    return HTTPException(status_code=503 if issue.retryable else 409, detail=issue.value)
+
+
+@router.post("/clients/expiry", response_model=AgentExpiryResponse)
+async def read_expiry(
+    payload: AgentExpiryRequest, request: Request,
+    verified: VerifiedNodeRequest = Depends(require_node_auth),
+) -> AgentExpiryResponse:
+    ref = _expiry_identity(payload, verified, request)
+    try:
+        reading = await request.app.state.runtime.read_expiry(ref)
+    except ExpiryFailure as exc:
+        raise _expiry_exception(exc.issue) from exc
+    return AgentExpiryResponse.model_validate(reading)
+
+
+@router.post("/clients/update", response_model=AgentExpiryResponse)
+async def update_client(
+    payload: AgentUpdateRequest, request: Request,
+    verified: VerifiedNodeRequest = Depends(require_node_auth),
+) -> AgentExpiryResponse:
+    ref = _expiry_identity(payload, verified, request)
+    try:
+        update = UpdateClient(ref, payload.expires_at)
+    except DomainValidationError as exc:
+        raise HTTPException(status_code=422, detail=ExpiryIssue.INVALID) from exc
+    journal = request.app.state.operation_journal
+    key = ref.idempotency_key
+    claim = await journal.claim(
+        idempotency_key=key,
+        request_hash=sha256(payload.model_dump_json().encode()).hexdigest(),
+        operation="update_client", client_uuid=str(ref.client_uuid), inbound_id=ref.inbound_id,
+        vpn_generation=ref.vpn_generation, expiry_revision=ref.expiry_revision,
+    )
+    if claim.kind in (JournalClaimKind.STALE, JournalClaimKind.CONFLICT):
+        raise _expiry_exception(ExpiryIssue.STALE)
+    if claim.kind == JournalClaimKind.IN_PROGRESS:
+        raise _expiry_exception(ExpiryIssue.BUSY)
+    runtime = request.app.state.runtime
+    try:
+        if claim.kind == JournalClaimKind.REPLAY:
+            # The response stored at completion cannot confirm the panel today.
+            return AgentExpiryResponse.model_validate(await runtime.read_expiry(ref))
+        assert claim.owner_token is not None
+        async with asyncio.timeout(journal.lease_seconds - 1):
+            response = AgentExpiryResponse.model_validate(await runtime.update_client(update))
+        if not await journal.complete(
+            idempotency_key=key, owner_token=claim.owner_token, response=response.model_dump(mode="json"),
+        ):
+            raise _expiry_exception(ExpiryIssue.BUSY)
+        return response
+    except HTTPException:
+        raise
+    except Exception as exc:
+        issue = exc.issue if isinstance(exc, ExpiryFailure) else ExpiryIssue.UNAVAILABLE
+        if claim.owner_token:
+            await journal.mark_retryable(
+                idempotency_key=key, owner_token=claim.owner_token, error=issue.value,
+            )
+        raise _expiry_exception(issue) from exc

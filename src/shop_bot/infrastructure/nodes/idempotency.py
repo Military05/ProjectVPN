@@ -16,6 +16,7 @@ class JournalClaimKind(StrEnum):
     OWNER = "owner"
     REPLAY = "replay"
     CONFLICT = "conflict"
+    STALE = "stale"
     IN_PROGRESS = "in_progress"
 
 
@@ -50,6 +51,8 @@ class NodeOperationJournal:
         operation: str,
         client_uuid: str,
         inbound_id: str,
+        vpn_generation: int = 0,
+        expiry_revision: int = 0,
         now: datetime | None = None,
     ) -> JournalClaim:
         at = now or datetime.now(UTC)
@@ -60,6 +63,8 @@ class NodeOperationJournal:
             operation,
             client_uuid,
             inbound_id,
+            vpn_generation,
+            expiry_revision,
             at,
         )
 
@@ -135,6 +140,19 @@ class NodeOperationJournal:
                 "ON node_operation_journal(status, lease_expires_at)"
             )
             connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_node_operation_client "
+                "ON node_operation_journal(client_uuid, inbound_id, status, lease_expires_at)"
+            )
+            # One high-water mark per client survives retirement of response bodies.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS node_expiry_versions (
+                    client_uuid TEXT NOT NULL, inbound_id TEXT NOT NULL,
+                    generation INTEGER NOT NULL, revision INTEGER NOT NULL,
+                    request_hash TEXT NOT NULL, revoked INTEGER NOT NULL,
+                    PRIMARY KEY (client_uuid, inbound_id)
+                )
+            """)
+            connection.execute(
                 "DROP INDEX IF EXISTS idx_node_operation_journal_status_updated"
             )
 
@@ -145,6 +163,8 @@ class NodeOperationJournal:
         operation: str,
         client_uuid: str,
         inbound_id: str,
+        vpn_generation: int,
+        expiry_revision: int,
         now: datetime,
     ) -> JournalClaim:
         owner_token = uuid4().hex
@@ -158,6 +178,44 @@ class NodeOperationJournal:
                 "SELECT * FROM node_operation_journal WHERE idempotency_key = ?",
                 (idempotency_key,),
             ).fetchone()
+            if row is not None and (
+                row["request_hash"] != request_hash or row["operation"] != operation
+                or row["client_uuid"] != client_uuid or row["inbound_id"] != inbound_id
+            ):
+                connection.execute("COMMIT")
+                return JournalClaim(JournalClaimKind.CONFLICT)
+
+            busy = connection.execute(
+                """SELECT 1 FROM node_operation_journal
+                   WHERE client_uuid=? AND inbound_id=? AND idempotency_key<>?
+                     AND status='in_progress' AND lease_expires_at>?
+                     AND (operation='update_client' OR ?='update_client') LIMIT 1""",
+                (client_uuid, inbound_id, idempotency_key, now_text, operation),
+            ).fetchone()
+            if busy:
+                connection.execute("COMMIT")
+                return JournalClaim(JournalClaimKind.IN_PROGRESS)
+            if operation in ("update_client", "revoke"):
+                version = connection.execute(
+                    "SELECT * FROM node_expiry_versions WHERE client_uuid=? AND inbound_id=?",
+                    (client_uuid, inbound_id),
+                ).fetchone()
+                if operation == "update_client":
+                    if vpn_generation <= 0 or expiry_revision <= 0:
+                        raise ValueError("Missing expiry version")
+                    if version is not None:
+                        old = version["generation"], version["revision"]
+                        new = vpn_generation, expiry_revision
+                        if version["revoked"] or new < old or (
+                            new == old and (row is None or request_hash != version["request_hash"])
+                        ):
+                            connection.execute("COMMIT")
+                            return JournalClaim(JournalClaimKind.STALE)
+                connection.execute(
+                    "INSERT OR REPLACE INTO node_expiry_versions VALUES (?,?,?,?,?,?)",
+                    (client_uuid, inbound_id, vpn_generation, expiry_revision,
+                     request_hash, int(operation == "revoke")),
+                )
             if row is None:
                 connection.execute(
                     """
@@ -182,14 +240,6 @@ class NodeOperationJournal:
                 connection.execute("COMMIT")
                 return JournalClaim(JournalClaimKind.OWNER, owner_token=owner_token)
 
-            if (
-                row["request_hash"] != request_hash
-                or row["operation"] != operation
-                or row["client_uuid"] != client_uuid
-                or row["inbound_id"] != inbound_id
-            ):
-                connection.execute("COMMIT")
-                return JournalClaim(JournalClaimKind.CONFLICT)
 
             if row["status"] == "completed":
                 response = orjson.loads(row["response_json"]) if row["response_json"] else {}

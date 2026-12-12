@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, field_validator
+
+from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryReading
 
 
 class CreateNodeRequest(BaseModel):
@@ -119,6 +122,49 @@ class AgentSnapshotResponse(BaseModel):
     agent_version: str
     metrics: dict[str, Any] = Field(default_factory=dict)
     inbounds: list[AgentInboundStatus] = Field(default_factory=list)
+
+
+class AgentExpiryClient(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    client_uuid: UUID
+    inbound_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
+    vpn_configuration_id: int = Field(strict=True, gt=0)
+    server_endpoint_id: int = Field(strict=True, gt=0)
+    vpn_generation: int = Field(strict=True, gt=0)
+    expiry_revision: int = Field(strict=True, ge=0)
+
+    def to_domain(self) -> ExpiryClient:
+        return ExpiryClient(**self.model_dump())
+
+
+class AgentExpiryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client: AgentExpiryClient
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class AgentUpdateRequest(AgentExpiryRequest):
+    expires_at: AwareDatetime
+
+    @field_validator("expires_at", mode="before")
+    @classmethod
+    def validate_iso_time(cls, value: Any) -> Any:
+        if not isinstance(value, (str, datetime)):
+            raise ValueError("An ISO 8601 timestamp is required")
+        return value
+
+
+class AgentExpiryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    client: AgentExpiryClient
+    expires_at: AwareDatetime
+    outcome: Literal["read", "unchanged", "updated"]
+
+    def to_domain(self) -> ExpiryReading:
+        return ExpiryReading(self.client.to_domain(), self.expires_at, self.outcome)
 
 
 class AgentProvisionRequest(BaseModel):

@@ -1,9 +1,10 @@
 # Локальный запуск и полная проверка ProjectVPN
 
-Эта инструкция рассчитана на актуальную ветку `main`. Она подходит для Linux Mint,
+Инструкция охватывает локальную проверку BASE-02. Она подходит для Linux Mint,
 Ubuntu и другого Linux с Docker Compose v2.
 
-Проверка 12.12.2026: 361 тест прошёл на PostgreSQL 16.2 и Redis 6.2.14, без пропусков.
+12.12.2026 в проверке BASE-02 прошли 392 теста на PostgreSQL 16.2 и Redis 6.2.14 без пропусков.
+Сервисы для этой проверки запущены локальными процессами. Ниже приведён вариант с Docker.
 Новая ревизия схемы — `20261212_0011`. Она добавляет недостающие записи
 статуса узлов, не меняя существующие данные. До первого опроса новый узел
 имеет статус `unknown`. По умолчанию worker опрашивает узлы при запуске и
@@ -293,7 +294,19 @@ export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 node --check src/shop_bot/apps/api/static/admin/assets/app.js
 ```
 
-Для текущего `main` ожидается `361 passed` и отсутствие `skipped`.
+Для этой редакции BASE-02 ожидается `392 passed` без пропусков. В исходной версии `912d639` было 361.
+[Порядок блокировок, восстановление очередей и проверка результата](docs/adr/0002-operation-contracts-ru.md) описаны в ADR 0002.
+
+Для проверки повторной выдачи, возврата, одновременных покупок и отказа очереди используйте то же изолированное окружение.
+
+```bash
+.venv/bin/python -m pytest -q tests/integration/test_change_acceptance_postgresql.py \
+  tests/unit/test_task_mappers.py tests/unit/test_refund_lifecycle.py \
+  tests/unit/test_operation_result.py tests/unit/test_recovery_outbox.py \
+  tests/unit/test_node_task_recovery.py tests/unit/test_vpn_p0_races.py
+```
+
+В рабочей базе эти тесты не запускать. Тестовые адаптеры не подтверждают поведение внешней XUI.
 
 После проверки удалите только тестовые контейнеры:
 

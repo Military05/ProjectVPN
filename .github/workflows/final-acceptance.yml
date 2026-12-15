@@ -11,6 +11,9 @@ on:
       - alembic/**
       - Dockerfile
       - docker-compose.yml
+      - docker-compose.monitoring.yml
+      - .dockerignore
+      - ops/**
       - pyproject.toml
       - requirements/**
       - .env.example
@@ -55,6 +58,7 @@ jobs:
       PROJECTVPN_CHANGE03_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
       PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
       PROJECTVPN_CHANGE12_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_acceptance
+      PROJECTVPN_CLEAN_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_clean
       PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL: postgresql+asyncpg://shopbot:integration-only-password@127.0.0.1:5432/projectvpn_migration
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +71,23 @@ jobs:
           python -m pip install --require-hashes -r requirements/dev.lock
           python -m pip install --no-deps --no-build-isolation -e .
           python -m pip check
+      - name: Check that the runbook and container target the only migration head
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from shop_bot.infrastructure.persistence.sqlalchemy.schema import _heads
+
+          (head,) = _heads()
+          runbook = Path("LOCAL_RUNBOOK_RU.md").read_text()
+          workflow = Path(".github/workflows/final-acceptance.yml").read_text()
+          assert f'на схеме `{head}`' in runbook
+          assert any('SELECT version_num FROM alembic_version' in line and line.endswith(f'= "{head}"')
+                     for line in workflow.splitlines())
+          PY
       - name: Isolate migration tests that recreate the public schema
-        run: docker exec "${{ job.services.postgres.id }}" createdb -U shopbot projectvpn_migration
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U shopbot projectvpn_migration
+          docker exec "${{ job.services.postgres.id }}" createdb -U shopbot projectvpn_clean
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -119,7 +138,9 @@ jobs:
           sed -i 's|^AUTO_SEED_DEMO_DATA=.*|AUTO_SEED_DEMO_DATA=true|' .env
           sed -i 's|^DEMO_NODE_AUTO_REGISTER=.*|DEMO_NODE_AUTO_REGISTER=true|' .env
       - name: Build every application image without cache
-        run: docker compose build --no-cache
+        run: |
+          docker compose config --quiet
+          docker compose build --no-cache
       - name: Start data services, node agent and migrations
         run: docker compose up -d postgres redis node-agent migrate
       - name: Require successful migration container

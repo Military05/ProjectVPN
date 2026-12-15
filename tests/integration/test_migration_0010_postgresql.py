@@ -76,9 +76,19 @@ def _sqlstate(error: DBAPIError) -> str | None:
 
 
 @asynccontextmanager
-async def _migration_database():
+async def _migration_database(*, clean: bool = False):
     assert DATABASE_URL is not None
-    database_url = _asyncpg_url(DATABASE_URL).render_as_string(hide_password=False)
+    target = _asyncpg_url(DATABASE_URL)
+    # A dedicated second database is provisioned in CI. With a single local test
+    # DSN run the same two paths consecutively, resetting only that test schema.
+    if clean and os.getenv("PROJECTVPN_CLEAN_TEST_DATABASE_URL"):
+        reference = _asyncpg_url(os.environ["PROJECTVPN_CLEAN_TEST_DATABASE_URL"])
+        if (reference.host, reference.port) != (target.host, target.port) or reference.database == target.database:
+            raise ValueError("The empty reference must be a separate database on the test server")
+        if reference.database not in {"projectvpn_clean", "projectvpn_clean_test"}:
+            raise ValueError("Use the disposable projectvpn_clean database")
+        target = reference
+    database_url = target.render_as_string(hide_password=False)
     engine = create_async_engine(database_url, isolation_level="AUTOCOMMIT")
 
     try:
@@ -343,9 +353,85 @@ async def _legacy_rows(conn: AsyncConnection) -> dict:
         table: (await conn.execute(text(f"SELECT * FROM {table} ORDER BY 1"))).all()
         for table in (
             "vpn_configurations", "subscriptions", "subscription_periods", "payment_orders",
-            "provider_transactions", "panel_provision_tasks", "audit_events",
+            "payment_attempts", "provider_transactions", "panel_provision_tasks", "audit_events",
         )
     }
+
+
+async def _schema_contract(conn: AsyncConnection) -> list:
+    return (await conn.execute(text("""
+        SELECT 'column', table_name, column_name,
+               concat_ws('|', ordinal_position, udt_name, is_nullable, is_identity, identity_generation,
+                         column_default, character_maximum_length, numeric_precision, numeric_scale)
+        FROM information_schema.columns WHERE table_schema = 'public'
+        UNION ALL
+        SELECT 'index', tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'
+        UNION ALL
+        SELECT 'constraint', c.relname, k.conname, pg_get_constraintdef(k.oid)
+        FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+        WHERE c.relnamespace = 'public'::regnamespace
+        UNION ALL
+        SELECT 'trigger', c.relname, t.tgname, pg_get_triggerdef(t.oid)
+        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+        ORDER BY 1, 2, 3, 4
+    """))).all()
+
+
+async def test_clean_and_0011_upgrade_keep_paid_access_refunds_and_pending_work() -> None:
+    async with _migration_database(clean=True) as (engine, database_url):
+        _migrate("head", database_url)
+        await assert_schema_at_head(engine)
+        async with engine.connect() as conn:
+            reference = await _schema_contract(conn)
+            assert all(not rows for rows in (await _legacy_rows(conn)).values())
+        _migrate("head", database_url)
+        async with engine.connect() as conn:
+            assert await _schema_contract(conn) == reference
+            assert all(not rows for rows in (await _legacy_rows(conn)).values())
+
+    async with _migration_database() as (engine, database_url):
+        _migrate("20261212_0011", database_url)
+        async with engine.connect() as conn:
+            expected = await _seed_before_0012(conn, await conn.scalar(text("SELECT now()")))
+            await conn.execute(text("""
+                INSERT INTO panel_provision_tasks (vpn_configuration_id, subscription_id, vpn_generation,
+                                                    status, idempotency_key)
+                SELECT vpn_configuration_id, subscription_id, generation, 'pending', 'pending-before-upgrade'
+                FROM vpn_configurations WHERE display_name = 'issuing'
+            """))
+            await conn.execute(text("""
+                INSERT INTO payment_orders (user_id, tariff_id, provider, status, amount_minor,
+                                            currency, requested_period_days, idempotency_key)
+                SELECT user_id, 1, 'yookassa', 'pending', 9900, 'RUB', 30, 'pending-before-upgrade'
+                FROM users WHERE name_or_nick = 'chain'
+            """))
+            await conn.execute(text("""
+                INSERT INTO payment_attempts (payment_order_id, provider, status, provider_payment_id)
+                SELECT payment_order_id, provider, 'pending', 'fixture-invoice'
+                FROM payment_orders WHERE idempotency_key = 'pending-before-upgrade'
+            """))
+            before = await _legacy_rows(conn)
+            assert all(before.values())
+            assert len(before["panel_provision_tasks"]) == len(before["payment_orders"]) == 2
+
+        checks = None
+        for _ in range(2):
+            _migrate("head", database_url)
+            await assert_schema_at_head(engine)
+            async with engine.connect() as conn:
+                assert await _schema_contract(conn) == reference
+                assert await _legacy_rows(conn) == before
+                await _check_expiry_backfill(conn, expected)
+                scheduled = (await conn.execute(text("""
+                    SELECT c.*, a.provider_payment_id FROM payment_checks c
+                    JOIN payment_attempts a USING (payment_order_id, payment_attempt_id)
+                """))).mappings().all()
+                assert len(scheduled) == 1 and scheduled[0]["status"] == "waiting"
+                assert scheduled[0]["provider_payment_id"] == "fixture-invoice"
+                if checks is not None:
+                    assert scheduled == checks
+                checks = scheduled
 
 
 async def _expiry_contract(conn: AsyncConnection) -> list:

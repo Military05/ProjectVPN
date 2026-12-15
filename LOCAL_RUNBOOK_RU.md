@@ -297,10 +297,15 @@ docker exec projectvpn-test-redis redis-cli ping
 ```
 
 Используйте только одноразовую БД. Тест миграции удаляет и заново создаёт
-схему `public`. Для него подготовьте отдельную базу в тестовом контейнере.
+схему `public`. Для него создайте две отдельные базы в тестовом контейнере.
+`projectvpn_clean` служит для проверки установки с нуля, `projectvpn_migration`
+содержит историю заказов и прав со схемы 0011. В CI сравниваются оба пути.
+При отсутствии переменной `PROJECTVPN_CLEAN_TEST_DATABASE_URL` на локальной
+машине они воспроизводятся последовательно в одной одноразовой базе.
 
 ```bash
 docker exec projectvpn-test-postgres createdb -U shopbot projectvpn_migration
+docker exec projectvpn-test-postgres createdb -U shopbot projectvpn_clean
 ```
 
 Передайте адреса наборам тестов.
@@ -312,6 +317,7 @@ export REDIS_URL='redis://127.0.0.1:56379/0'
 export PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE03_TEST_DATABASE_URL="$TEST_DATABASE_URL"
 export PROJECTVPN_CHANGE12_TEST_DATABASE_URL="$TEST_DATABASE_URL"
+export PROJECTVPN_CLEAN_TEST_DATABASE_URL='postgresql+asyncpg://shopbot:local-test-password@127.0.0.1:55432/projectvpn_clean'
 export PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL='postgresql+asyncpg://shopbot:local-test-password@127.0.0.1:55432/projectvpn_migration'
 
 .venv/bin/python -m pytest -q
@@ -390,7 +396,7 @@ unset TEST_DATABASE_URL DATABASE_URL REDIS_URL
 unset PROJECTVPN_ACCEPTANCE_TEST_DATABASE_URL
 unset PROJECTVPN_CHANGE03_TEST_DATABASE_URL
 unset PROJECTVPN_CHANGE12_TEST_DATABASE_URL
-unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL
+unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL PROJECTVPN_CLEAN_TEST_DATABASE_URL
 ```
 
 ## 10. Остановка, обновление и удаление данных

@@ -1,10 +1,11 @@
 """Resolve only private VPN buttons, after the Family update is committed."""
+
 import re
 from dataclasses import dataclass
 
 from storage import menu_source, screen, select
 
-from . import views
+from . import checkout, views
 from .client import Client, Rejected, Unavailable, enabled
 
 
@@ -19,12 +20,26 @@ async def start(db, cfg, event):
         return "Откройте /menu"
     if not event.edit_of:
         return "Откройте актуальное меню через /menu."
+    match = checkout.INTENT.fullmatch(event.action)
+    if match and not await checkout.confirm(db, event.uid, match[2]):
+        return "Проверьте уже принятый заказ через /start vpn."
     return Request(event, event.action)
 
 
-async def read(api, cfg, action):
+async def read(api, cfg, action, update_id):
     if action in ("ui2:h", "ui2:v", "ui2:sub"):
         return views.account(cfg, *await api.account())
+    if action == "ui2:t":
+        return await checkout.offer(api)
+    if match := re.fullmatch(r"ui2:o:([1-9][0-9]{0,18})", action):
+        return await checkout.offer(api, int(match[1]))
+    if match := re.fullmatch(r"ui2:loc:([1-9][0-9]{0,18}):([1-9][0-9]{0,18})", action):
+        return await checkout.offer(api, int(match[1]), int(match[2]))
+    if match := re.fullmatch(r"ui2:check:([1-9][0-9]{0,18})", action):
+        number = int(match[1])
+        return views.detail(
+            cfg, await api.post(f"orders/{number}/check", request_id=f"family-{number}-{update_id}")
+        )
     match = re.fullmatch(r"ui2:(orders|periods)(?::([1-9][0-9]{0,18}))?", action)
     if match:
         before = int(match[2] or 0)
@@ -39,8 +54,11 @@ async def resolve(store, cfg, request):
     if not enabled(cfg, event.uid):
         return "Откройте /menu"
     try:
-        async with Client(cfg.vpn, event.uid) as api:
-            content = await read(api, cfg, action)
+        if match := checkout.INTENT.fullmatch(action):
+            content = await checkout.outcome(store, cfg, event.uid, match[2])
+        else:
+            async with Client(cfg.vpn, event.uid) as api:
+                content = await read(api, cfg, action, event.update_id)
     except Rejected:
         content = "Запись недоступна.", [views.CABINET, views.HELP, views.HOME]
     except (Unavailable, KeyError, TypeError, ValueError, AttributeError):
@@ -50,5 +68,7 @@ async def resolve(store, cfg, request):
             current = await menu_source(db, event)
             if not current or current["id"] != event.edit_of or current["updating"]:
                 return "Меню обновилось. Откройте /menu."
+        if isinstance(content, checkout.Quote):
+            content = await content.save(db, event.uid)
         await select(db, event.uid, "vpn", "menu")
         await screen(db, event, *content, service="vpn")

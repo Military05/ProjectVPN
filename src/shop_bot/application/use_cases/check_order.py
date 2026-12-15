@@ -34,6 +34,19 @@ class CheckOrder:
     support_username: str | None
     pilot: bool = False
 
+    async def by_intent(self, *, telegram_id: int, tariff_id: int, intent_id: str) -> int | None:
+        """Recover an accepted request even if prices have changed since the first commit."""
+        async with self.uow_factory() as uow:
+            owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+            if not owner:
+                return None
+            order = await uow.payments.get_order_entity_by_idempotency(
+                f"tg-ui2:{telegram_id}:{tariff_id}:{intent_id}"
+            )
+            if order and order.user_id == owner["user_id"] and order.tariff_id == tariff_id:
+                return order.id
+            return None
+
     async def execute(self, *, telegram_id: int, order_id: int, request_id: str) -> dict[str, Any]:
         queued = False
         async with self.uow_factory() as uow:

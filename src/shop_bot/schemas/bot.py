@@ -71,6 +71,12 @@ class BotCreateOrderRequest(BaseModel):
     name_or_nick: str | None = None
 
 
+class BotIntentLookup(BaseModel, extra="forbid"):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    tariff_id: int = Field(gt=0, lt=2**63)
+    intent_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{10}$")
+
+
 class BotCreateOrderResponse(BaseModel):
     period_days: int | None = None
     switch_at: datetime | None = None

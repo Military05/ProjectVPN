@@ -12,7 +12,7 @@ from shop_bot.core.security import require_internal_api_key
 from shop_bot.schemas.bot import (
     BotCheckOrderRequest, BotDeliveryChoice, BotSeatNotice, NotificationSettings, NotificationUpdate,
     BotOrderStatus, PilotTicket,
-    BotCreateOrderRequest,
+    BotCreateOrderRequest, BotIntentLookup,
     BotCreateOrderResponse,
     BotRegisterRequest,
     BotUserResponse, BotTransitionQuote, BotTransitionDecision,
@@ -114,6 +114,15 @@ async def create_order_endpoint(
         name_or_nick=payload.name_or_nick,
     )
     return BotCreateOrderResponse.model_validate(order)
+
+
+@router.post("/orders/lookup")
+async def lookup_order(
+    payload: BotIntentLookup, container: ServiceContainer = Depends(get_container),
+) -> dict[str, int | None]:
+    # The key is reconstructed on the server. Never include a key in a URL or return a checkout link.
+    number = await container.applications.check_order.by_intent(**payload.model_dump())
+    return {"payment_order_id": number}
 
 
 @router.post("/orders/{payment_order_id}/support", response_model=PilotTicket)

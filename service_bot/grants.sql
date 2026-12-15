@@ -120,3 +120,8 @@ GRANT EXECUTE ON FUNCTION pay_cycle_from_bot(bigint,uuid,bigint,integer,date,big
 
 GRANT SELECT ON monthly_statement_targets TO svc_bot;
 GRANT EXECUTE ON FUNCTION customer_monthly_statements(bigint,date) TO svc_bot;
+
+-- The integration may enqueue an intent, never change its owner, price tag or original key.
+GRANT SELECT, INSERT(intent_id,client,tariff_id,server_id,confirmed_offer,idempotency_key),
+    UPDATE(state,confirmed_at,due,attempts,payment_order_id,failure) ON vpn_intents TO svc_bot;
+GRANT SELECT(client,payment_order_id,state,confirmed_at) ON vpn_intents TO svc_panel;

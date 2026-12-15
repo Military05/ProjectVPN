@@ -1,9 +1,9 @@
 """Family menu captions. No profile parameters, links or provider identifiers."""
+
 import re
 from datetime import datetime
 
 from shop_views import local_time
-
 
 HOME = ("‹ В Family", "home")
 HELP = ("Поддержка VPN", "support:vpn")
@@ -13,22 +13,37 @@ PERIODS = ("Периоды", "ui2:periods")
 UNKNOWN = "Нет данных"
 
 STATES = {
-    "pending": "Ожидает оплаты", "checking": "Проверяем оплату", "paid": "Оплачен",
-    "cancelled": "Отменён", "unavailable": "Статус уточняется",
-    "disputed": "Нужна сверка", "refunded": "Возвращён",
+    "pending": "Ожидает оплаты",
+    "checking": "Проверяем оплату",
+    "paid": "Оплачен",
+    "cancelled": "Отменён",
+    "unavailable": "Статус уточняется",
+    "disputed": "Нужна сверка",
+    "refunded": "Возвращён",
 }
 ISSUANCE = {
-    "scheduled": "Запланировано", "preparing": "Готовим доступ", "ready": "Доступ готов",
-    "ended": "Доступ завершён", "paid_waiting": "Ожидаем место",
-    "refund_requested": "Возврат запрошен", "plan_review": "Требуется решение по тарифу",
+    "scheduled": "Запланировано",
+    "preparing": "Готовим доступ",
+    "ready": "Доступ готов",
+    "ended": "Доступ завершён",
+    "paid_waiting": "Ожидаем место",
+    "refund_requested": "Возврат запрошен",
+    "plan_review": "Требуется решение по тарифу",
 }
 SYNC = {"confirmed": "Срок подтверждён", "pending": "Сверяем срок", "needs_review": "Нужна сверка"}
-PROFILE = {"ready": "Доступ готов", "preparing": "Готовим доступ", "absent": "Нет активного доступа"}
+PROFILE = {
+    "ready": "Доступ готов",
+    "preparing": "Готовим доступ",
+    "absent": "Нет активного доступа",
+}
 
 
 def title(name):
-    if (isinstance(name, str) and re.fullmatch(r"[\w +·(),.₽—–-]{1,60}", name)
-            and not re.search(r"[a-fA-F0-9-]{24,}", name)):
+    if (
+        isinstance(name, str)
+        and re.fullmatch(r"[\w +·(),.₽—–-]{1,60}", name)
+        and not re.search(r"[a-fA-F0-9-]{24,}", name)
+    ):
         return name
     return "VPN"
 
@@ -65,9 +80,14 @@ def account(cfg, dashboard, orders, periods):
     if not sub and orders["orders"]:
         order = orders["orders"][0]
         lines.append(f"Последний заказ №{order['payment_order_id']} · {STATES[order['state']]}")
-    lines += ["", f"Трафик · {traffic if traffic is not None else UNKNOWN}" + (" Б" if traffic is not None else ""),
-              f"Устройства · {devices if devices is not None else UNKNOWN}"]
-    actions = [ORDERS, PERIODS, ("Обновить", "ui2:v"), HELP, HOME]
+    lines += [
+        "",
+        f"Трафик · {traffic if traffic is not None else UNKNOWN}"
+        + (" Б" if traffic is not None else ""),
+        f"Устройства · {devices if devices is not None else UNKNOWN}",
+    ]
+    primary = ("Продлить" if sub else "Выбрать тариф", "ui2:t")
+    actions = [primary, ORDERS, PERIODS, ("Обновить", "ui2:v"), HELP, HOME]
     return "\n".join(lines), actions
 
 
@@ -78,12 +98,23 @@ def history(cfg, data, kind):
     for item in data[kind]:
         number = item["payment_order_id"]
         if is_order:
-            lines.append(f"№{number} · {STATES[item['state']]} · {money(item['amount_minor'], item['currency'])}")
+            actions.append((f"Заказ №{number}", f"ui2:check:{number}"))
+            lines.append(
+                f"№{number} · {STATES[item['state']]} · {money(item['amount_minor'], item['currency'])}"
+            )
             if item.get("issuance"):
                 lines.append(ISSUANCE[item["issuance"]])
         else:
-            label = "Оплачен" if item["is_paid"] else "Возвращён" if item["reason"] == "refund" else "Без оплаты"
-            lines.append(f"{title(item['tariff_name'])} · {label}\n{moment(cfg, item['starts_at'])} — {moment(cfg, item['expires_at'])}")
+            label = (
+                "Оплачен"
+                if item["is_paid"]
+                else "Возвращён"
+                if item["reason"] == "refund"
+                else "Без оплаты"
+            )
+            lines.append(
+                f"{title(item['tariff_name'])} · {label}\n{moment(cfg, item['starts_at'])} — {moment(cfg, item['expires_at'])}"
+            )
     if not data[kind]:
         lines.append("Здесь пока пусто.")
     if data.get("next_before"):
@@ -92,5 +123,26 @@ def history(cfg, data, kind):
 
 
 def unavailable(retry="ui2:v"):
-    return ("VPN временно недоступен\n\nМожно повторить запрос или обратиться в поддержку. "
-            "Остальные разделы Family работают.", [("Повторить", retry), HELP, HOME])
+    text = (
+        "VPN временно недоступен\n\nМожно повторить запрос или обратиться в поддержку. "
+        "Остальные разделы Family работают."
+    )
+    return text, [("Повторить", retry), HELP, HOME]
+
+
+def detail(cfg, item):
+    n = item["payment_order_id"]
+    lines = [
+        f"Заказ VPN №{n}",
+        title(item.get("tariff_name")),
+        money(item["amount_minor"], item["currency"]),
+        STATES[item["state"]],
+    ]
+    if item.get("issuance"):
+        lines.append(ISSUANCE[item["issuance"]])
+    if item.get("starts_at"):
+        lines.append("Начало · " + moment(cfg, item["starts_at"]))
+    if item["refunded_minor"]:
+        lines.append("Возвращено · " + money(item["refunded_minor"], item["currency"]))
+    actions = [("Проверить оплату", f"ui2:check:{n}"), ORDERS, CABINET, HELP, HOME]
+    return "\n".join(lines), actions

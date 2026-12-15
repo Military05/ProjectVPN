@@ -1,10 +1,10 @@
 """Server-to-server API. Only opaque, local stand settings cross the process boundary."""
+
 import asyncio
 import re
 from dataclasses import dataclass, field
 
 import aiohttp
-
 
 BUYERS = tuple(range(8_000_000_000_001_001, 8_000_000_000_001_005))
 
@@ -36,9 +36,10 @@ class Endpoint:
     def load(cls, env, *, admin=False):
         if env.get("FAMILY_VPN_BETA", "").lower() != "true":
             return None
-        if any(env.get(k, "").lower() != "false" for k in (
-            "CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED"
-        )):
+        if any(
+            env.get(k, "").lower() != "false"
+            for k in ("CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED")
+        ):
             raise ValueError("External delivery must be disabled")
         name = "FAMILY_VPN_ADMIN_KEY" if admin else "FAMILY_VPN_INTERNAL_KEY"
         return cls(env["FAMILY_VPN_URL"], env[name], admin)
@@ -50,7 +51,11 @@ def enabled(cfg, uid):
 
 class Client:
     def __init__(self, endpoint, uid=None):
-        if endpoint is None or (uid is not None if endpoint.admin else uid not in BUYERS):
+        if (
+            endpoint is None
+            or (endpoint.admin and uid is not None)
+            or (not endpoint.admin and uid not in BUYERS)
+        ):
             raise Rejected("forbidden")
         self.endpoint = endpoint
         self.uid = uid
@@ -93,7 +98,7 @@ class Client:
                 if not isinstance(data, (dict, list)):
                     raise Unavailable()
                 return data
-        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError):
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
             raise Unavailable() from None
 
     async def get(self, path, **params):
@@ -109,7 +114,7 @@ class Client:
     async def account(self):
         dashboard = await self.get("dashboard")
         if dashboard.get("user") is None:
-            await self.post("register", name_or_nick=f"Участник {BUYERS.index(self.uid)+1:02}")
+            await self.post("register", name_or_nick=f"Участник {BUYERS.index(self.uid) + 1:02}")
             dashboard = await self.get("dashboard")
         orders, periods = await asyncio.gather(self.get("orders"), self.get("periods"))
         return dashboard, orders, periods

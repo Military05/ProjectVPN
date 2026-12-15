@@ -1,9 +1,9 @@
 """Synthetic Telegram updates and a capture-only Family transport."""
+
 import time
 from types import SimpleNamespace
 
 from aiogram.types import Update
-
 from application import bind_installation
 from config import Config
 from delivery import deliver
@@ -19,8 +19,14 @@ TOPICS = {"claude": 10, "chatgpt": 20, "vpn": 30}
 
 
 def configuration(endpoint):
-    return Config(GROUP, {STAFF}, TOPICS, {"claude": "Claude", "chatgpt": "ChatGPT", "vpn": "VPN"},
-                  billing_staff={STAFF}, vpn=endpoint)
+    return Config(
+        GROUP,
+        {STAFF},
+        TOPICS,
+        {"claude": "Claude", "chatgpt": "ChatGPT", "vpn": "VPN"},
+        billing_staff={STAFF},
+        vpn=endpoint,
+    )
 
 
 def update(index, uid, *, text=None, data=None, reference=None, photo=False, topic=None):
@@ -29,20 +35,40 @@ def update(index, uid, *, text=None, data=None, reference=None, photo=False, top
     who = {"id": uid, "is_bot": False, "first_name": "Участник" if uid != STAFF else "Дежурный"}
     chat = {"id": GROUP if topic else uid, "type": "supergroup" if topic else "private"}
     base = {"date": int(time.time()), "chat": chat, "message_thread_id": topic}
-    original = {**base, "message_id": reference, "text": "Family",
-                "from": {"id": BOT, "is_bot": True, "first_name": "Family"}}
+    original = {
+        **base,
+        "message_id": reference,
+        "text": "Family",
+        "from": {"id": BOT, "is_bot": True, "first_name": "Family"},
+    }
     if data:
         if not reference:
             raise ValueError("Missing card")
-        body = {"callback_query": {"id": str(index), "from": who, "chat_instance": "offline",
-                                   "data": data, "message": original}}
+        body = {
+            "callback_query": {
+                "id": str(index),
+                "from": who,
+                "chat_instance": "offline",
+                "data": data,
+                "message": original,
+            }
+        }
     else:
         message = {**base, "from": who, "message_id": index}
         if reference:
             message["reply_to_message"] = original
         if photo:
-            message.update(caption=text, photo=[{"file_id": "local_photo", "file_unique_id": "local",
-                                                 "width": 100, "height": 100}])
+            message.update(
+                caption=text,
+                photo=[
+                    {
+                        "file_id": "local_photo",
+                        "file_unique_id": "local",
+                        "width": 100,
+                        "height": 100,
+                    }
+                ],
+            )
         else:
             message["text"] = text
         body = {"message": message}
@@ -67,17 +93,35 @@ class Telegram:
         record = await row(self.store.db, "SELECT COALESCE(max(sent_id),0) AS last FROM outbox")
         self.sent = max(100_000, record["last"])
 
-    def capture(self, chat_id, text, *, reply_markup=None, message_id=None,
-                message_thread_id=None, photo=None, **_):
+    def capture(
+        self,
+        chat_id,
+        text,
+        *,
+        reply_markup=None,
+        message_id=None,
+        message_thread_id=None,
+        photo=None,
+        **_,
+    ):
         if chat_id not in (*BUYERS, STAFF, GROUP):
             raise ValueError("Only synthetic destinations are allowed")
         if not message_id:
             self.sent += 1
             message_id = self.sent
-        rows = [[(b.text, b.callback_data) for b in line if b.callback_data]
-                for line in getattr(reply_markup, "inline_keyboard", ())]
-        cover = next((name for name, path in CARDS.items() if path == getattr(photo, "path", None)), None)
-        card = {"text": text or "", "rows": [r for r in rows if r], "cover": cover, "mid": message_id}
+        rows = [
+            [(b.text, b.callback_data) for b in line if b.callback_data]
+            for line in getattr(reply_markup, "inline_keyboard", ())
+        ]
+        cover = next(
+            (name for name, path in CARDS.items() if path == getattr(photo, "path", None)), None
+        )
+        card = {
+            "text": text or "",
+            "rows": [r for r in rows if r],
+            "cover": cover,
+            "mid": message_id,
+        }
         if chat_id == GROUP:
             self.staff[message_id] = {**card, "topic": message_thread_id}
         else:

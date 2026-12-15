@@ -1,5 +1,9 @@
 # vless-shopbot
 
+[Кабинет и QR](docs/ops/BOT_RU.md) · [Уведомления](docs/ops/NOTIFICATIONS_RU.md) · [Локальный запуск](LOCAL_RUNBOOK_RU.md) · [Готовность к пилоту](docs/ops/PILOT_RU.md) · [Ход работ](IMPLEMENTATION_PROGRESS_RU.md)
+
+В этой ветке схема PostgreSQL `20261215_0023`. Продажи реальным клиентам и отправка уведомлений на этапе разработки не запускались.
+
 Production-oriented modular monolith for selling VLESS VPN subscriptions through Telegram. The project contains four runtime components: FastAPI backend, aiogram bot, ARQ worker and node agent.
 
 ## Architecture

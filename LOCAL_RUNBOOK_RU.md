@@ -1,8 +1,9 @@
 # Локальный запуск и полная проверка ProjectVPN
 
-Инструкция охватывает CAP-01–03, PLAN-01, OPS-01–06 и уведомления MSG-01–02 на схеме `20261215_0023`. Она подходит для Linux Mint,
+Инструкция охватывает CAP-01–03, PLAN-01, OPS-01–06, MSG-01–02 и BOT-01–03 на схеме `20261215_0023`. Она подходит для Linux Mint,
 Ubuntu и другого Linux с Docker Compose v2.
 
+[Личный кабинет, подтверждение цены и QR-код](docs/ops/BOT_RU.md).
 [Доставка сообщений и настройки клиента](docs/ops/NOTIFICATIONS_RU.md).
 [Готовность к пилоту и внешние интеграции](docs/ops/PILOT_RU.md).
 [Обновление, пауза продаж и шесть аварийных ситуаций](docs/ops/DEPLOYMENT_RU.md).
@@ -55,31 +56,27 @@ python3 --version
 
 ## 2. Скачать или обновить проект
 
-Базой для CAP-01–03, PLAN-01 и OPS-01–06 служит `main` на `912d639`. Изменения находятся
-в локальной ветке `codex/ops-05-shutdown`. Для проверки этих изменений
-используйте её или восстановите ветку из пакета OPS-06. В восстановленной
-копии переходите к разделу 3. Если используете изолированный запуск тестов
-из пакета, оставьте копию без `.env`.
+Ветка [codex/qa-01-upgrades](https://github.com/Military05/ProjectVPN/tree/codex/qa-01-upgrades)
+опубликована отдельно от `main`. Базовый коммит — `912d639`. Если вы восстановили
+проект из пакета, переходите к разделу 3. Для изолированного запуска из пакета
+оставьте копию без `.env`.
 
-Следующие команды относятся только к основной ветке.
-
-Первое скачивание:
+Для первого скачивания используйте отдельный каталог.
 
 ```bash
-git clone --branch main --single-branch https://github.com/Military05/ProjectVPN.git
+git clone --branch codex/qa-01-upgrades https://github.com/Military05/ProjectVPN.git
 cd ProjectVPN
 ```
 
-Если проект уже скачан:
+Для обновления ранее скачанной копии проверьте локальные изменения, затем перейдите на ветку.
 
 ```bash
-cd ProjectVPN
-git switch main
-git pull --ff-only origin main
 git status
+git fetch origin refs/heads/codex/qa-01-upgrades:refs/remotes/origin/codex/qa-01-upgrades
+git switch codex/qa-01-upgrades
+git merge --ff-only origin/codex/qa-01-upgrades
+git rev-parse HEAD
 ```
-
-Перед продолжением `git status` не должен показывать случайные изменения.
 
 ## 3. Создать локальный `.env`
 
@@ -414,6 +411,7 @@ unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL PROJECTVPN_CLEAN_TEST_DATABASE
 ```dotenv
 CAPACITY_RESERVATIONS_ENABLED=false
 CAPACITY_NOTIFICATIONS_ENABLED=false
+CUSTOMER_MESSAGES_ENABLED=false
 CAPACITY_HOLD_MINUTES=15
 CAPACITY_DIRECT_QUOTA=0
 CAPACITY_MANAGED_NODE_IDS=[]
@@ -595,7 +593,7 @@ FROM payment_orders GROUP BY currency, status;
 отдельно с учётом всех поступивших после неё платежей. После успешного
 отката проверьте версию и данные перед возвратом сборки 0011.
 
-### Общие команды Docker Compose для основной ветки
+### Общие команды Docker Compose для изолированной копии
 
 Остановить проект, сохранив PostgreSQL volume:
 
@@ -606,8 +604,8 @@ docker compose down
 Обновить проект и снова применить миграции:
 
 ```bash
-git switch main
-git pull --ff-only origin main
+git switch codex/qa-01-upgrades
+git pull --ff-only origin codex/qa-01-upgrades
 docker compose build --no-cache
 docker compose up -d postgres redis node-agent migrate
 docker compose up -d api worker prometheus
@@ -664,7 +662,7 @@ curl -i http://localhost:8080/health/ready
 - `health/ready = 503` — база, Redis или схема ещё не готовы;
 - `migrate` завершился не с кодом `0` — изучите его лог до запуска worker;
 - `_IncludedRouter` — используется старый образ; выполните
-  `docker compose build --no-cache` из актуального `main`;
+  `docker compose build --no-cache` из нужной ветки;
 - порт `8080`, `8090` или `9090` занят другим процессом;
 - пароль в `POSTGRES_PASSWORD` не совпадает с паролем внутри `DATABASE_URL`.
 

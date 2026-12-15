@@ -295,6 +295,12 @@ class Vault:
             bytes=len(files) * identity["size"] + sum(item["bytes"] for item in journal_stats.values()), **point,
         )
 
+    def verify_journals(self, point: dict[str, Any]) -> None:
+        for label, item in point["journals"].items():
+            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", label), "invalid_node_label")
+            file = self.root / "points" / point["id"] / (label + ".sqlite3")
+            require(sha(file) == item["sha256"], "journal_corrupt")
+
     def history(self, until: float) -> dict[str, Any]:
         cutoff = until - 14 * DAY
         records = sorted((p.name for p in (self.root / "points").iterdir() if KEY.fullmatch(p.name)), reverse=True)
@@ -310,12 +316,14 @@ class Vault:
         last: dict[str, Any] | None = None
         maximum = 0.0
         for row in window:
+            self.verify_journals(row)
             if row["base"] not in bases:
                 bases[row["base"]] = self.record("base", row["base"])
                 data = self.root / "base" / row["base"] / "data"
                 require(sha(data / "backup_manifest") == bases[row["base"]]["manifest"], "manifest_changed")
                 self.pg.call("pg_verifybackup", str(data))
             if last:
+                require(set(last["journals"]).issubset(row["journals"]), "missing_agent_export")
                 maximum = max(maximum, row["target"] - last["target"])
                 if row["base"] != last["base"]:
                     require(row.get("bridge") not in (None, "gap"), "wal_history_gap")
@@ -324,7 +332,8 @@ class Vault:
         assert last is not None
         self.chain(bases[last["base"]], last, deep=True)
         return {"oldest_point": window[0]["target"], "retained_days": (until - window[0]["target"]) / DAY,
-                "bases_checked": len(bases), "longest_gap_seconds": maximum}
+                "bases_checked": len(bases), "longest_gap_seconds": maximum, "points_checked": len(window),
+                "window_ok": window[0]["target"] <= cutoff and maximum <= 900}
 
     def inspect(self, *, deep: bool = False, now: float | None = None) -> dict[str, Any]:
         self.check_root(online=False)
@@ -337,10 +346,7 @@ class Vault:
         require(ages["dump"] <= DAY + 7200, "dump_overdue")
         anchor = self.record("base", latest["base"])
         files, digest = self.chain(anchor, latest)
-        for label, item in latest["journals"].items():
-            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", label), "invalid_node_label")
-            require(sha(self.root / "points" / latest["id"] / (label + ".sqlite3")) == item["sha256"],
-                    "journal_corrupt")
+        self.verify_journals(latest)
         data = self.root / "base" / anchor["id"] / "data"
         require(sha(data / "backup_manifest") == anchor["manifest"], "manifest_changed")
         period = {}
@@ -361,7 +367,11 @@ def cli() -> int:
     parser.add_argument("--revision", default=os.getenv("VPN_RELEASE"))
     parser.add_argument("--journals", type=Path, default=os.getenv("VPN_JOURNALS"))
     parser.add_argument("--metrics", type=Path, default=os.getenv("VPN_BACKUP_METRICS"))
+    parser.add_argument("--require-window", action="store_true",
+                        help="For a release scrub, also require 14 days of history with gaps at most 15 minutes")
     args = parser.parse_args()
+    if args.require_window and args.action != "scrub":
+        parser.error("--require-window applies only to scrub")
     if not args.root or not args.pg_bin:
         parser.error("Provide VPN_VAULT and VPN_PG_BIN")
     event = {"action": args.action, "started": time.time()}
@@ -390,9 +400,12 @@ def cli() -> int:
                 else:
                     result = vault.base() if args.action == "base" else vault.dump()
                 for key in ("id", "bytes", "segments", "target", "sha256", "chain_sha256", "age_seconds",
-                            "retained_days", "bases_checked", "longest_gap_seconds"):
+                            "retained_days", "bases_checked", "longest_gap_seconds", "points_checked", "window_ok"):
                     if key in result:
                         event[key] = result[key]
+                if args.require_window:
+                    require(result["retained_days"] >= 14, "history_shorter_than_14_days")
+                    require(result["longest_gap_seconds"] <= 900, "restore_point_gap_over_15_minutes")
                 if args.action in ("base", "dump"):
                     try:
                         event["target"] = vault.latest("points")["target"]

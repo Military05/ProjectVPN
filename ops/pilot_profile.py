@@ -59,6 +59,30 @@ def create(target: Path, origin: str | None = None) -> None:
         out.write("\n".join(lines) + "\n")
 
 
+def certificate_matches(server: ssl.SSLContext, cert: Path, hostname: str) -> bool:
+    """Check the leaf's DNS name and dates locally. Public trust is checked separately over HTTPS."""
+    if not hostname:
+        return False
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.load_verify_locations(cafile=str(cert))
+    client.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    client.hostname_checks_common_name = False
+    to_client, to_server = ssl.MemoryBIO(), ssl.MemoryBIO()
+    peer = client.wrap_bio(to_client, to_server, server_hostname=hostname)
+    local = server.wrap_bio(to_server, to_client, server_side=True)
+    for _ in range(8):
+        try:
+            peer.do_handshake()
+            return True
+        except ssl.SSLWantReadError:
+            pass
+        try:
+            local.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+    return False
+
+
 def tls_issues(values: dict[str, str]) -> list[str]:
     cert = Path(values.get("PILOT_TLS_CERT_FILE", ""))
     key = Path(values.get("PILOT_TLS_KEY_FILE", ""))
@@ -69,9 +93,18 @@ def tls_issues(values: dict[str, str]) -> list[str]:
         issues.append("PILOT_TLS_KEY_FILE")
     if not issues:
         try:
-            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=lambda: b"")
+            server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server.load_cert_chain(cert, key, password=lambda: b"")
         except (ValueError, OSError):
             issues.append("unreadable_or_mismatched_certificate_key")
+        else:
+            try:
+                host = urlsplit(values.get("PUBLIC_API_BASE_URL", "")).hostname
+                matched = certificate_matches(server, cert, host or "")
+            except (OSError, ValueError):
+                matched = False
+            if not matched:
+                issues.append("PILOT_TLS_hostname_or_validity")
     for field in ("API_PUBLISH_HOST", "AGENT_PUBLISH_HOST"):
         if values.get(field) != "127.0.0.1":
             issues.append(field)

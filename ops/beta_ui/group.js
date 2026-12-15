@@ -184,6 +184,15 @@ async function submit(action, context = {}) {
   if (action === "last_minute") $("feedback").textContent = "Обновляем срок на учебном узле…";
   try {
     let data = await request(action,context);
+    if (Number.isInteger(data.startup)) {
+      [...$("boot-stages").children].forEach((step,i) => {
+        step.className = i < data.startup ? "done" : i === data.startup ? "current" : "";
+      });
+      timer = setTimeout(() => submit("read"), 700);
+      return;
+    }
+    $("startup").hidden = true;
+    $("workspace").hidden = $("open-summary").hidden = false;
     if (data.stale) {
       data = await request("read",{});
       notice("Это меню уже изменилось. Нажмите кнопку в обновлённом сообщении.");
@@ -211,6 +220,15 @@ async function submit(action, context = {}) {
     if (action === "last_minute") $("feedback").textContent = "Проверка идёт через локальный Xray.";
     display(data);
   } catch (error) {
+    if (!$("startup").hidden) {
+      $("boot-title").textContent = "Стенд недоступен";
+      $("boot-note").textContent = error.message === "403" ? "Откройте свежую ссылку из окна запуска." :
+        "Если окно терминала закрыто, снова откройте ProjectVPN Bot.command. Если запуск идёт, обновите страницу.";
+      $("boot-stages").hidden = true;
+      $("retry-boot").hidden = false;
+      $("retry-boot").onclick = () => location.reload();
+      return;
+    }
     notice(error.message === "403" ? "Откройте свежую ссылку из окна запуска." :
       "Стенд не ответил. Действие могло выполниться. Обновите заказы перед повтором.");
     $("keyboard").replaceChildren();

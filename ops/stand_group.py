@@ -89,8 +89,6 @@ class LocalSession(BaseSession):
 
 class Group:
     """One local operator switches synthetic actors. Each callback is bound to the displayed keyboard."""
-    files = {"/": ("group.html", "text/html"), "/group.js": ("group.js", "text/javascript"),
-             "/group.css": ("group.css", "text/css")}
 
     def __init__(self, base):
         self.lab = base.lab

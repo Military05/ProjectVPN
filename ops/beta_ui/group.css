@@ -29,6 +29,20 @@ p,footer,.note{font-size:15px;line-height:1.5;color:#52686a}
 .intro p{margin-top:7px}
 button{color:#153b39;background:#fff;cursor:pointer;font:inherit;font-weight:600;font-size:15px;padding:12px;border:0;border-radius:12px;transition:background .12s}
 button:hover{background:#edf5f2}
+[hidden]{display:none!important}
+#startup{max-width:580px;margin:6vh auto 0;padding:clamp(20px,4vw,36px)}
+.eyebrow{font-size:14px;color:#0f7666}
+#boot-title{margin:10px 0}
+#boot-stages{padding:0;margin:20px 0 0;list-style:none}
+#boot-stages li{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid #e8eeed;color:#5a7070;font-size:15px}
+#boot-stages li::before{content:"";flex:none;border-radius:50%;width:18px;height:18px;background:#eff4f1;display:grid;place-items:center}
+#boot-stages .done{color:#17665b}
+#boot-stages .done::before{content:"✓";background:#c9f4e3;color:#0c5b50;font-weight:bold}
+#boot-stages .current{font-weight:680;color:#143938}
+#boot-stages .current::before{box-sizing:border-box;border:3px solid #d5f1e8;border-top-color:#11685b;animation:rotate 1s linear infinite}
+#retry-boot{width:100%;margin-top:16px;background:#115f54;color:white}
+@keyframes rotate{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#boot-stages .current::before{animation:none}}
 button:focus-visible{outline:3px solid #dc8e39;outline-offset:3px}
 button:disabled{opacity:.62;cursor:default}
 nav{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:22px}

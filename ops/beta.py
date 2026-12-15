@@ -193,7 +193,7 @@ class Lab:
 
     @contextlib.contextmanager
     def service(self, mode: str, *, root: Path = ROOT, label: str | None = None,
-                command: list | None = None, **overrides):
+                command: list | None = None, wait_for_api: bool = True, **overrides):
         label = label or mode
         env = dict(self.env, SERVICE_MODE=mode, PYTHONPATH=str(root / "src"))
         env.update(overrides)
@@ -201,7 +201,7 @@ class Lab:
         with process(self.folder, label, command, env, 90) as proc:
             self.children[label] = proc
             try:
-                if mode == "api":
+                if mode == "api" and wait_for_api:
                     wait_for(proc, lambda: self.http.get("/health/ready").is_success, "api")
                 if mode == "worker":
                     wait_for(proc, lambda: self.redis.exists(env["WORKER_QUEUE_NAME"] + health_check_key_suffix),

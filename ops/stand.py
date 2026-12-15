@@ -152,6 +152,7 @@ async def inbound(settings: Settings, port: int, control: str) -> None:
 
 def provision_panel(
     lab: Lab, assets: Path, stack: contextlib.ExitStack, *, services: contextlib.ExitStack | None = None,
+    parallel_start: bool = False,
 ) -> Tunnel:
     # During a restore drill the panel stays up while both the writers and storage are replaced.
     services = services if services is not None else stack
@@ -207,13 +208,56 @@ def provision_panel(
         UPDATE server_endpoints SET node_id=1, local_inbound_id='1',security='none', flow=NULL, port={vpn};
     """)
     node = services.enter_context(lab.service("node_agent", command=SERVICE, PORT=agent))
-    wait_for(node, lambda: lab.http.get(f"http://{LOCAL}:{agent}/agent/health").status_code == 401, "agent")
-    services.enter_context(lab.service("api", command=SERVICE))
+
+    def check_agent() -> None:
+        wait_for(node, lambda: lab.http.get(f"http://{LOCAL}:{agent}/agent/health").status_code == 401, "agent")
+
+    if not parallel_start:
+        check_agent()
+    api_process = services.enter_context(lab.service("api", command=SERVICE, wait_for_api=not parallel_start))
     worker = services.enter_context(lab.service("worker", command=SERVICE))
+    if parallel_start:
+        # All three processes are independent until the first purchase. Check each before seeding buyers.
+        check_agent()
+        wait_for(api_process, lambda: lab.http.get("/health/ready").is_success, "api")
     browser = Tunnel(lab, target, vpn, control)
     wait_for(worker, lambda: browser.terms()["server_id"], "capacity")
     require(browser._probe(control), "stand_probe_failed")
     return browser
+
+
+class GroupStartup:
+    """Serve the browser on the same origin and token throughout bootstrap."""
+    files = {"/": ("group.html", "text/html"), "/group.js": ("group.js", "text/javascript"),
+             "/group.css": ("group.css", "text/css")}
+
+    def __init__(self):
+        self.stage = 0
+        self.group = None
+
+    def state(self) -> dict:
+        return self.action({"action": "read", "account": 0})
+
+    def action(self, data: dict) -> dict:
+        group = self.group
+        if group is None:
+            return {"startup": self.stage}
+        return group.action(data)
+
+    def serve_during_startup(self, server) -> None:
+        self.thread = threading.Thread(target=server.serve_forever, args=(.12,), daemon=True)
+        self.thread.start()
+
+    def stop_startup(self, server) -> None:
+        if self.thread.is_alive():
+            server.shutdown()
+            self.thread.join()
+
+
+def open_window(address: str, no_browser: bool) -> None:
+    print(f"Личный кабинет  {address}", flush=True)
+    if not no_browser:
+        webbrowser.open(address)
 
 
 def run(args) -> None:
@@ -232,7 +276,16 @@ def run(args) -> None:
             rehearse(lab, assets, provision_panel, SERVICE, args.recovery_report)
             return
         print("Запускаю тестовую панель, агент и Xray. Деньги не списываются.", flush=True)
-        with lab.storage(), contextlib.ExitStack() as stack:
+        with contextlib.ExitStack() as stack:
+            startup = GroupStartup() if args.group else None
+            if startup:
+                server, address = stack.enter_context(serve(startup))
+                startup.serve_during_startup(server)
+                stack.callback(startup.stop_startup, server)
+                open_window(address, args.no_browser)
+            stack.enter_context(lab.storage())
+            if startup:
+                startup.stage = 1
             (lab.folder / "shop").mkdir()
             migrate(lab.folder, lab.env)
             seed(lab.pg)
@@ -240,22 +293,29 @@ def run(args) -> None:
                 lab.env.update(BACKGROUND_SYNC_INTERVAL_SECONDS="5", VPN_EXPIRY_REPAIRS_PER_MINUTE="12",
                                VPN_EXPIRY_READS_PER_MINUTE="36")
             print("Готовлю профиль и проверяю соединение с агентом…", flush=True)
-            view = provision_panel(lab, assets, stack)
-            if args.group:
+            if startup:
+                startup.stage = 2
+            view = provision_panel(lab, assets, stack, parallel_start=bool(startup))
+            if startup:
+                startup.stage = 3
                 from stand_group import Group
 
                 print("Готовлю четыре учебных аккаунта и локальный диалог с ботом…", flush=True)
-                view = stack.enter_context(Group(view))
-            with serve(view) as (server, address):
-                atomic(lab.folder / "admin.key", lab.env["ADMIN_API_TOKEN"] + "\n")
-                print(f"Управление  {lab.url}/admin-ui/\nКлюч  {lab.folder / 'admin.key'}")
-                print("Ctrl+C остановит стенд и удалит его временные заказы.")
-                print(f"Личный кабинет  {address}", flush=True)
-                if not args.no_browser:
-                    webbrowser.open(address)
-                while True:
-                    lab.alive()
-                    server.handle_request()
+                group = stack.enter_context(Group(view))
+                startup.stop_startup(server)
+                startup.group = group
+                stack.callback(setattr, startup, "group", None)
+                print("Группа готова. Можно начинать.", flush=True)
+            else:
+                server, address = stack.enter_context(serve(view))
+            atomic(lab.folder / "admin.key", lab.env["ADMIN_API_TOKEN"] + "\n")
+            print(f"Управление  {lab.url}/admin-ui/\nКлюч  {lab.folder / 'admin.key'}")
+            print("Ctrl+C остановит стенд и удалит его временные заказы.", flush=True)
+            if not startup:
+                open_window(address, args.no_browser)
+            while True:
+                lab.alive()
+                server.handle_request()
 
 
 if __name__ == "__main__":

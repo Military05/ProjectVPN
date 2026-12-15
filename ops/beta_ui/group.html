@@ -15,7 +15,7 @@
         <path d="m9 18 5 5 11-11" stroke="#adf2cf" fill="none" stroke-width="3"/>
       </svg>ProjectVPN
     </div>
-    <button class="pill" id="open-summary" aria-haspopup="dialog">Сводка группы <span aria-hidden="true">↗</span></button>
+    <button class="pill" id="open-summary" hidden aria-haspopup="dialog">Сводка группы <span aria-hidden="true">↗</span></button>
   </header>
   <dialog id="overview" aria-labelledby="summary-heading">
     <div class="row"><h2 id="summary-heading">Закрытая группа</h2><button class="link" id="hide-summary">Закрыть</button></div>
@@ -25,7 +25,19 @@
     <p class="note">Здесь только учебные заказы текущего запуска. Списаний с карт нет.</p>
     <button id="refresh-summary">Обновить сводку</button>
   </dialog>
-  <main>
+  <section id="startup" class="card" role="status" aria-live="polite">
+    <strong class="eyebrow">Учебная бета</strong>
+    <h1 id="boot-title">Открываем стенд</h1>
+    <p id="boot-note">На этом Mac появятся четыре учебных покупателя. Не закрывайте окно терминала.</p>
+    <ol id="boot-stages">
+      <li>Запускаем базу и очередь</li>
+      <li>Готовим тариф и заказы</li>
+      <li>Проверяем соединение через Xray</li>
+      <li>Открываем меню бота для четырёх покупателей</li>
+    </ol>
+    <button id="retry-boot" hidden>Обновить</button>
+  </section>
+  <main id="workspace" hidden>
     <div class="intro">
       <h1>Тестовая группа</h1>
       <p>Начните с покупки или выберите «02», чтобы увидеть окончание подписки за минуту. Все платежи учебные.</p>

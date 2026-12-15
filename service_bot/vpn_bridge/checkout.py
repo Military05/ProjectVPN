@@ -11,7 +11,7 @@ from lifecycle import sleep, tick
 from storage import row
 
 from . import views
-from .client import BUYERS, Client, Rejected, Unavailable, enabled
+from .client import Client, Rejected, Unavailable, enabled
 
 TARIFFS = ("Выбрать тариф", "ui2:t")
 FAILURES = {
@@ -127,7 +127,7 @@ async def confirm(db, uid, token):
     return True
 
 
-async def claim(store, uid=None, token=None):
+async def claim(store, members, uid=None, token=None):
     async with store.transaction() as db:
         return await row(
             db,
@@ -137,7 +137,7 @@ async def claim(store, uid=None, token=None):
                 ORDER BY due FOR UPDATE SKIP LOCKED LIMIT 1
             ) UPDATE vpn_intents i SET attempts=attempts+1,due=clock_timestamp()+interval '20 seconds'
             FROM candidate c WHERE i.intent_id=c.intent_id RETURNING i.*""",
-            list(BUYERS) if uid is None else [uid],
+            list(members) if uid is None else [uid],
             token,
             token,
         )
@@ -157,15 +157,15 @@ async def submit(api, job):
         server_id=job["server_id"],
         confirmed_offer=job["confirmed_offer"],
         idempotency_key=job["idempotency_key"],
-        name_or_nick=f"Участник {BUYERS.index(job['client']) + 1:02}",
+        name_or_nick=api.endpoint.label(job["client"]),
     )
     return result["payment_order_id"]
 
 
 async def process(store, cfg, uid=None, token=None):
-    if cfg.vpn is None or (uid is not None and not enabled(cfg, uid)):
+    if cfg.vpn is None or cfg.vpn.mode == "private" or (uid is not None and not enabled(cfg, uid)):
         return False
-    job = await claim(store, uid, token)
+    job = await claim(store, cfg.vpn.members, uid, token)
     if job is None:
         return False
     number = failure = None

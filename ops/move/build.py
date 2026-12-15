@@ -24,6 +24,7 @@ NODE_MODULES = {
     "apps/node_agent/__main__",
     "apps/node_agent/config",
     "apps/node_agent/main",
+    "apps/node_agent/family",
     "apps/node_agent/routes",
     "apps/node_agent/runtime",
     "core/config",

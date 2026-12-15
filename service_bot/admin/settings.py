@@ -48,7 +48,7 @@ class Settings:
 
     @property
     def cookie(self):
-        if self.vpn and not self.secure:
+        if self.vpn and self.vpn.training and not self.secure:
             return f"family_beta_{urlsplit(self.origin).port}"
         return "__Host-service_admin" if self.secure else "local_service_admin"
 

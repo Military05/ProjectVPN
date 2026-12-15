@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Clock, Headphones, Menu, RefreshCw, Search, ShieldCheck, Users, X } from 'lucide-react'
 import { useQuery } from './api.ts'
 import { Progress } from './ui.tsx'
@@ -12,7 +12,12 @@ type Order = {
 type Operation = {source:string; kind:string; amount_minor:number; currency:string; created:string}
 type Detail = Order & {buyer:number; operations:Operation[]}
 type Total = {currency:string; payments:number; refunds:number; paid_minor:number; refunded_minor:number}
+type Network = {
+  mode:'private'; paused:true; as_of:string; participants:number; registered:number; profiles:number
+  online:boolean|null; sent:number|null; received:number|null; updated:number|null
+}
 type Summary = {
+  mode:'training'
   as_of:string; registered:number; participants:number; orders:number; covered:number; with_profile:number
   upcoming:number; renewals:number; unresolved:number; free:number; held:number; paused:boolean
   cases:number; totals:Total[]; notifications:{pending:number;uncertain:number}
@@ -43,13 +48,69 @@ function OrderDetails({data}:{data:Detail}) {
   </div>
 }
 
+const bytes = (value:number|null) => {
+  if (value === null) return 'Нет данных'
+  const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ']
+  const index = Math.min(units.length-1, Math.floor(Math.log(Math.max(1,value))/Math.log(1024)))
+  return (value / 1024**index).toLocaleString('ru-RU',{maximumFractionDigits:1})+' '+units[index]
+}
+
+function FamilyAccess({data,openMenu,refresh}:{data:Network}&Omit<Props,'revision'>) {
+  const status = data.online===null ? 'Нет свежей сводки' : data.online ? 'Работает' : 'Недоступен'
+  const measured = data.updated ? date(new Date(data.updated*1000).toISOString()) : 'Ожидаем данные'
+  return <main className="workspace vpn-panel">
+    <header>
+      <button className="mobile-nav icon" aria-label="Меню" onClick={openMenu}><Menu/></button>
+      <h1>VPN</h1>
+      <span className="vpn-beta">Закрытый доступ</span>
+      <span className="today">{measured}</span>
+      <button type="button" className="icon refresh" aria-label="Обновить VPN" onClick={refresh}><RefreshCw size={17}/></button>
+    </header>
+    <section className="stats" aria-label="Доступ администраторов">
+      <article className="stat"><span><Users size={16}/>Администраторы</span><strong>{data.registered} из {data.participants}</strong><small>Доступ через Family</small></article>
+      <article className="stat"><span><ShieldCheck size={16}/>Профили</span><strong>{data.profiles}</strong><small>Без оплаты и продления</small></article>
+      <article className="stat"><span><ArrowDownLeft size={16}/>Получено</span><strong>{bytes(data.received)}</strong><small>Оба профиля</small></article>
+      <article className="stat"><span><ArrowUpRight size={16}/>Отправлено</span><strong>{bytes(data.sent)}</strong><small>Оба профиля</small></article>
+    </section>
+    <div className="vpn-grid">
+      <section className="register">
+        <h2>Нидерланды</h2>
+        <div className={data.online ? 'vpn-state' : 'vpn-state vpn-warning'} role="status">
+          {data.online ? <Check size={16}/> : <Clock size={16}/>}{status}
+        </div>
+        <dl>
+          <div><dt>Последняя сводка</dt><dd>{measured}</dd></div>
+          <div><dt>Доступ</dt><dd>Только администраторы</dd></div>
+          <div><dt>Продажи</dt><dd>Закрыты</dd></div>
+        </dl>
+        <p>Показан трафик профилей Family с момента подключения счётчиков. Личные подключения владельцев учитываются отдельно.</p>
+      </section>
+      <section className="register vpn-guide">
+        <h2>Как подключиться</h2>
+        <ol>
+          <li>Откройте личный чат Family и нажмите «VPN».</li>
+          <li>Скопируйте ключ на своём устройстве или отсканируйте QR-код с другого экрана.</li>
+          <li>Импортируйте профиль в Happ или Hiddify и включите его.</li>
+        </ol>
+        <p>Каждый администратор получает только свой профиль в Telegram. Не отправляйте ключ или QR-код в поддержку.</p>
+      </section>
+    </div>
+  </main>
+}
+
 export function Vpn({openMenu,revision,refresh}:Props) {
-  const overview = useQuery<Summary>('vpn',revision)
+  const overview = useQuery<Summary|Network>('vpn',revision)
   const [buyer, setBuyer] = useState(1)
   const [entry, setEntry] = useState('')
   const [selected, setSelected] = useState('')
   const detail = useQuery<Detail>(selected ? `vpn/buyers/${buyer}/orders/${selected}` : null,revision)
   const data = overview.data
+  useEffect(() => {
+    if (data?.mode !== 'private') return
+    const id = window.setTimeout(() => { if (!document.hidden) refresh() }, 60000)
+    return () => window.clearTimeout(id)
+  }, [data,refresh])
+  if (data?.mode==='private') return <FamilyAccess data={data} openMenu={openMenu} refresh={refresh}/>
   function selectOrder(id:string) {
     setEntry(id)
     setSelected(id)
@@ -65,7 +126,7 @@ export function Vpn({openMenu,revision,refresh}:Props) {
     <header>
       <button className="mobile-nav icon" aria-label="Меню" onClick={openMenu}><Menu/></button>
       <h1>VPN</h1>
-      <span className="vpn-beta">Учебная группа</span>
+      <span className="vpn-beta">{data ? 'Учебная группа' : 'Подключение'}</span>
       <span className="today">{data && 'Данные на ' + date(data.as_of)}</span>
       <button className="icon refresh" aria-label="Обновить VPN" onClick={refresh}><RefreshCw size={17}/></button>
     </header>

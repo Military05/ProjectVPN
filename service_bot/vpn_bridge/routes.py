@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from storage import menu_source, screen, select
 
-from . import cases, checkout, views
+from . import cases, checkout, private, views
 from .client import Client, Rejected, Unavailable, enabled
 
 
@@ -30,6 +30,15 @@ async def start(db, cfg, event):
         return "Откройте /menu"
     if not event.edit_of:
         return "Откройте актуальное меню через /menu."
+    if cfg.vpn.mode == "private":
+        if not private.active(cfg, event.uid) or event.action not in {
+            "ui2:v",
+            "ui2:key",
+            "ui2:qr",
+            "ui2:guide",
+        }:
+            return "Откройте раздел VPN через /menu."
+        return Request(event, event.action)
     match = checkout.INTENT.fullmatch(event.action)
     if match and not await checkout.confirm(db, event.uid, match[2]):
         return "Проверьте уже принятый заказ через /start vpn."
@@ -79,7 +88,22 @@ async def resolve(store, cfg, request):
     if not enabled(cfg, event.uid):
         return "Откройте /menu"
     try:
-        if match := checkout.INTENT.fullmatch(action):
+        if cfg.vpn.mode == "private":
+            if not private.active(cfg, event.uid):
+                return "Нет доступа"
+            if action in ("ui2:key", "ui2:qr") and event.edit_of:
+                return private.Delivery(event.uid, action.partition(":")[2])
+            if action == "ui2:guide":
+                content = private.guide()
+            elif action == "ui2:v":
+                async with Client(cfg.vpn, event.uid) as api:
+                    info = await api.get("family")
+                    if info.get("slot") != cfg.vpn.members.index(event.uid) + 1:
+                        raise Unavailable()
+                    content = private.account(cfg, info)
+            else:
+                return "Откройте раздел VPN через /menu."
+        elif match := checkout.INTENT.fullmatch(action):
             content = await checkout.outcome(store, cfg, event.uid, match[2])
         else:
             async with Client(cfg.vpn, event.uid) as api:

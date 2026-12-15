@@ -8,7 +8,7 @@ from lifecycle import sleep, tick
 from storage import row, select
 
 from . import views
-from .client import BUYERS, Client, Rejected, Unavailable, enabled
+from .client import Client, Rejected, Unavailable, enabled
 
 PRIVATE = re.compile(
     r"(?i)(?:[a-z][a-z0-9+.-]*://|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -77,7 +77,7 @@ async def sync_one(store, cfg):
         ) UPDATE vpn_ticket_orders v SET due=clock_timestamp()+interval '20 seconds',attempts=attempts+1
         FROM target t WHERE (v.ticket,v.payment_order_id)=(t.ticket,t.payment_order_id)
         RETURNING v.*,t.client""",
-            list(BUYERS),
+            list(cfg.vpn.members),
         )
     if not item:
         return False

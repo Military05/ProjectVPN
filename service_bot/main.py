@@ -61,7 +61,7 @@ async def session(env, runtime):
                 "poll": poll(store, bot, cfg),
                 "news": news_sender(store, bot, cfg),
             }
-            if cfg.vpn is not None:
+            if cfg.vpn is not None and cfg.vpn.mode != "private":
                 jobs["vpn_orders"] = checkout.worker(store, cfg)
                 jobs["vpn_support"] = cases.worker(store, cfg)
             await runtime.workers(jobs)

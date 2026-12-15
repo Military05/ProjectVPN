@@ -1,4 +1,4 @@
-"""Read-only, authenticated projections for the four synthetic customers."""
+"""Read-only, authenticated projections for the configured Family cohort."""
 
 import asyncio
 import re
@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Path, Request
-from vpn_bridge.client import BUYERS, Client, Rejected, Unavailable
+from vpn_bridge.client import Client, Rejected, Unavailable
 from vpn_bridge.views import ISSUANCE, STATES
 
 from .auth import Identity
@@ -71,7 +71,7 @@ async def links(request):
                client,payment_order_id,ticket,desired,synced
                FROM vpn_cases WHERE client=ANY(%s::bigint[])
                ORDER BY client,payment_order_id,ticket DESC""",
-            (list(BUYERS),),
+            (list(request.app.state.settings.vpn.members),),
         )
         return {
             (r["client"], r["payment_order_id"]): {
@@ -86,6 +86,35 @@ async def links(request):
 @router.get("")
 async def overview(request: Request, user: Identity):
     async with backend(request, user) as api:
+        members = api.endpoint.members
+        if api.endpoint.mode == "private":
+            report, summary, roster = await asyncio.gather(
+                api.get("family"), api.get("pilot/summary"), api.get("pilot/buyers")
+            )
+            if (
+                report.get("enabled") is not True
+                or summary.get("enabled") is not True
+                or report["profiles"] != len(members)
+                or summary["participants"] != len(members)
+                or len(roster) != len(members)
+                or [row["telegram_id"] for row in roster] != list(map(str, members))
+                or report["online"] is not None
+                and type(report["online"]) is not bool
+            ):
+                raise Unavailable()
+            return {
+                "mode": "private",
+                "as_of": timestamp(summary["as_of"]),
+                "paused": True,
+                "participants": len(members),
+                "registered": number(summary["registered"]),
+                "profiles": number(report["profiles"]),
+                "online": report["online"],
+                **{
+                    k: number(report[k]) if report[k] is not None else None
+                    for k in ("sent", "received", "updated")
+                },
+            }
         summary, roster, queue, capacity, notifications = await asyncio.gather(
             api.get("pilot/summary"),
             api.get("pilot/buyers"),
@@ -95,9 +124,9 @@ async def overview(request: Request, user: Identity):
         )
         if (
             summary["enabled"] is not True
-            or summary["participants"] != len(BUYERS)
-            or len(roster) != len(BUYERS)
-            or {r["telegram_id"] for r in roster} != set(map(str, BUYERS))
+            or summary["participants"] != len(members)
+            or len(roster) != len(members)
+            or {r["telegram_id"] for r in roster} != set(map(str, members))
         ):
             raise Unavailable()
         cases = await links(request)
@@ -111,7 +140,7 @@ async def overview(request: Request, user: Identity):
                 order["ticket"] = cases.get((uid, order["id"]))
                 order["waiting"] = order["id"] in active
                 orders.append(order)
-            buyers.append({"id": BUYERS.index(uid) + 1, "orders": orders})
+            buyers.append({"id": members.index(uid) + 1, "orders": orders})
         totals = [
             {
                 "currency": currency(t["currency"]),
@@ -122,6 +151,7 @@ async def overview(request: Request, user: Identity):
             for t in summary["totals"]
         ]
         return {
+            "mode": api.endpoint.mode,
             "as_of": timestamp(summary["as_of"]),
             "buyers": sorted(buyers, key=lambda x: x["id"]),
             "totals": totals,
@@ -152,11 +182,13 @@ async def overview(request: Request, user: Identity):
 async def detail(
     request: Request,
     user: Identity,
-    buyer: int = Path(ge=1, le=len(BUYERS)),
+    buyer: int = Path(ge=1),
     order_id: int = Path(gt=0, lt=2**63),
 ):
-    uid = BUYERS[buyer - 1]
     async with backend(request, user) as api:
+        if api.endpoint.mode == "private" or buyer > len(api.endpoint.members):
+            raise HTTPException(404, "Покупатель не найден")
+        uid = api.endpoint.members[buyer - 1]
         # ProjectVPN verifies contact -> internal owner -> order in its own transaction.
         record = await api.get(f"payment-orders/{order_id}", telegram_id=uid)
         if record["payment_order_id"] != order_id:

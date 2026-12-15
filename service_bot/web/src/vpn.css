@@ -51,3 +51,8 @@
   .vpn-row { gap:5px; font-size:12px; grid-template-columns:1fr 1fr auto 16px }
   .vpn-search .primary { padding:0 12px }
 }
+.vpn-state.vpn-warning { color:#914812; background:#fff0dd }
+.vpn-guide ol { padding-left:20px; font-size:14px; line-height:1.55; margin:17px 0 }
+.vpn-guide li { padding-left:5px; margin:10px 0 }
+.vpn-guide li::marker { color:var(--accent); font-weight:750 }
+.vpn-panel dl dd { text-align:right }

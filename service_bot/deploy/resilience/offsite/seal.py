@@ -68,7 +68,7 @@ MODULES = {
     "telegram_input",
     "views",
 }
-VPN_BRIDGE = {"__init__", "cases", "checkout", "client", "routes", "views"}
+VPN_BRIDGE = {"__init__", "cases", "checkout", "client", "private", "routes", "views"}
 ADMIN = {
     "__init__",
     "__main__",

@@ -50,7 +50,7 @@ async def pilot_buyers(
 ) -> list[dict[str, Any]]:
     """Small closed cohort only. Return no profile, recipient names or payment URLs."""
     settings = container.settings
-    if not settings.closed_beta_enabled or len(settings.beta_telegram_ids) != 4:
+    if not settings.closed_beta_enabled or not settings.beta_telegram_ids:
         raise HTTPException(404, "Group unavailable")
     buyers = []
     for uid in settings.beta_telegram_ids:

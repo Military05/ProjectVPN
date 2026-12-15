@@ -1,6 +1,7 @@
 """Internal API over loopback on a Mac or the isolated Family Unix socket on Linux."""
 
 import asyncio
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,16 @@ class Rejected(Exception):
         super().__init__(code)
 
 
+def credential(directory, name, minimum, maximum):
+    path = directory / name
+    if not directory.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("VPN credential unavailable")
+    info = path.stat()
+    if info.st_mode & 0o077 or not minimum <= info.st_size <= maximum:
+        raise ValueError("Check VPN credential permissions and size")
+    return path.read_text(encoding="ascii").rstrip("\r\n")
+
+
 @dataclass(frozen=True)
 class Endpoint:
     base: str
@@ -28,8 +39,33 @@ class Endpoint:
     admin: bool = False
     unix: bool = False
     notices: dict = field(default_factory=dict, repr=False, compare=False)
+    members: tuple[int, ...] = field(default=BUYERS, repr=False)
+    mode: str = "training"
+
+    @property
+    def training(self):
+        return self.mode == "training"
+
+    def allows(self, uid):
+        return type(uid) is int and uid in self.members
+
+    def label(self, uid):
+        if not self.allows(uid):
+            raise Rejected("forbidden")
+        return f"Участник {self.members.index(uid) + 1:02}"
 
     def __post_init__(self):
+        if self.training:
+            if self.members != BUYERS:
+                raise ValueError("Training is restricted to the simulator")
+        elif self.mode != "private" or not self.unix:
+            raise ValueError("Family service requires a local Unix socket")
+        elif (
+            not self.members
+            or any(type(uid) is not int or not 0 < uid < 2**52 for uid in self.members)
+            or len(set(self.members)) != len(self.members)
+        ):
+            raise ValueError("Invalid Family membership")
         match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", self.base)
         if self.unix:
             if self.base != "http://localhost":
@@ -48,6 +84,7 @@ class Endpoint:
             for k in ("CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED")
         ):
             raise ValueError("External delivery must be disabled")
+        mode = env.get("FAMILY_VPN_MODE", "training")
         transport = env.get("FAMILY_VPN_TRANSPORT", "loopback")
         if transport == "unix":
             if any(
@@ -56,14 +93,15 @@ class Endpoint:
             ):
                 raise ValueError("Socket mode requires a systemd credential only")
             directory = Path(env.get("CREDENTIALS_DIRECTORY", ""))
-            path = directory / ("vpn.admin" if admin else "vpn.internal")
-            if not directory.is_absolute() or path.is_symlink() or not path.is_file():
-                raise ValueError("VPN credential unavailable")
-            if path.stat().st_mode & 0o077 or not 64 <= path.stat().st_size <= 66:
-                raise ValueError("Check VPN credential permissions and size")
-            key = path.read_text(encoding="ascii").rstrip("\r\n")
-            return cls("http://localhost", key, admin=admin, unix=True)
-        if transport != "loopback":
+            key = credential(directory, "vpn.admin" if admin else "vpn.internal", 64, 66)
+            members = BUYERS
+            if mode != "training":
+                roster = json.loads(credential(directory, "vpn.members", 3, 65536))
+                if not isinstance(roster, list):
+                    raise ValueError("Expected an ordered membership list")
+                members = tuple(roster)
+            return cls("http://localhost", key, admin=admin, unix=True, members=members, mode=mode)
+        if transport != "loopback" or mode != "training":
             raise ValueError("Unknown VPN transport")
         name = "FAMILY_VPN_ADMIN_KEY" if admin else "FAMILY_VPN_INTERNAL_KEY"
         return cls(env["FAMILY_VPN_URL"], env[name], admin)
@@ -71,7 +109,12 @@ class Endpoint:
 
 def enabled(cfg, uid):
     endpoint = getattr(cfg, "vpn", None)
-    return endpoint is not None and not endpoint.admin and uid in BUYERS
+    return (
+        endpoint is not None
+        and not endpoint.admin
+        and endpoint.allows(uid)
+        and (endpoint.training or uid in getattr(cfg, "agents", ()))
+    )
 
 
 class Client:
@@ -79,7 +122,7 @@ class Client:
         if (
             endpoint is None
             or (endpoint.admin and uid is not None)
-            or (not endpoint.admin and uid not in BUYERS)
+            or (not endpoint.admin and not endpoint.allows(uid))
         ):
             raise Rejected("forbidden")
         self.endpoint = endpoint
@@ -136,12 +179,14 @@ class Client:
     async def post(self, path, **payload):
         if self.endpoint.admin:
             raise Rejected("read_only")
+        if self.endpoint.mode == "private" and path not in {"register", "family/profile"}:
+            raise Rejected("sales_paused")
         return await self.request("POST", path, json={**payload, "telegram_id": self.uid})
 
     async def account(self):
         dashboard = await self.get("dashboard")
         if dashboard.get("user") is None:
-            await self.post("register", name_or_nick=f"Участник {BUYERS.index(self.uid) + 1:02}")
+            await self.post("register", name_or_nick=self.endpoint.label(self.uid))
             dashboard = await self.get("dashboard")
         orders, periods = await asyncio.gather(self.get("orders"), self.get("periods"))
         return dashboard, orders, periods

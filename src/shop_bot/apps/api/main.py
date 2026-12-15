@@ -53,6 +53,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    if resolved_settings.family_private:
+        from shop_bot.apps.api.routes.family import install_private_api
+        install_private_api(app, resolved_settings)
     app.add_middleware(OperationMiddleware)
     app.add_middleware(DrainRequests)
     instrument_fastapi(app)

@@ -13,6 +13,7 @@ from group_replies import DraftDecision
 from lifecycle import idle_poll, progress, sleep, tick
 from payment_requests import PaymentDecision
 from setup_bot import EXPECTED
+from vpn_bridge import private as vpn_private
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,13 @@ async def poll(store, bot, cfg):
         for update in updates:
             if not tick():
                 return
-            note = await handle(store, cfg, update)
+            cb = update.callback_query
+            if cb and cb.data == vpn_private.HIDE and cb.message is not None:
+                note = await vpn_private.hide(cfg, bot, cb)
+            else:
+                note = await handle(store, cfg, update)
+                if isinstance(note,vpn_private.Delivery):
+                    note = await vpn_private.deliver(cfg, bot, cb, note) if cb else None
             # Only acknowledge a batch after the per-update transaction commits.
             offset = update.update_id + 1
             progress("update")

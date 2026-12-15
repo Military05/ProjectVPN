@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     backend_base_url: AnyHttpUrl = "http://localhost:8080"
     bot_dedup_ttl_seconds: int = 3600
     closed_beta_enabled: bool = False
+    family_private: bool = False
     beta_telegram_ids: list[StrictInt] = Field(default_factory=list)
 
     payment_default_provider: Literal["dummy", "yookassa", "cryptobot", "heleket", "ton"] = "dummy"
@@ -169,7 +170,7 @@ class Settings(BaseSettings):
 
     @property
     def beta_simulation(self) -> bool:
-        return (self.closed_beta_enabled and self.app_env in {"dev", "staging"}
+        return (not self.family_private and self.closed_beta_enabled and self.app_env in {"dev", "staging"}
                 and self.payment_default_provider == "dummy"
                 and self.panel_mode == self.node_agent_runtime_mode == "stub")
 
@@ -188,11 +189,28 @@ class Settings(BaseSettings):
             raise ValueError("A disabled placeholder is restricted to the isolated staging panel")
         if self.closed_beta_enabled != bool(self.beta_telegram_ids):
             raise ValueError("Closed beta requires an explicit, nonempty participant list and switch")
+        if self.family_private:
+            # Independent, non-billable grants. This mode must never admit simulated payments.
+            if (self.app_env != "family" or self.service_mode not in ("api", "worker")
+                    or not self.closed_beta_enabled or self.host != "127.0.0.1"
+                    or not self.new_sales_paused or self.customer_messages_enabled
+                    or self.capacity_notifications_enabled or self.payment_default_provider != "dummy"
+                    or self.auto_seed_demo_data or self.demo_node_auto_register or self.debug
+                    or self.payment_reconciliation_enabled or self.payment_invoice_replay_enabled
+                    or self.payment_refund_scan_enabled or self.payment_reports_enabled
+                    or self.payment_statement_enabled or self.ops_enabled or self.sentry_dsn
+                    or self.otel_exporter_otlp_endpoint or self.vpn_expiry_mode != "off"
+                    or self.panel_mode != "stub" or self.node_agent_runtime_mode != "stub"
+                    or len(self.internal_api_key) != 64 or len(self.admin_api_token) != 64
+                    or self.internal_api_key == self.admin_api_token):
+                raise ValueError("Invalid private Family service mode")
+        elif self.app_env == "family":
+            raise ValueError("Family service requires the private switch")
         if self.closed_beta_enabled:
             ids = self.beta_telegram_ids
             if len(set(ids)) != len(ids) or any(not 0 < item < 2**63 for item in ids):
                 raise ValueError("Beta participants must be distinct positive Telegram IDs")
-            if self.payment_default_provider != "yookassa" and not self.beta_simulation:
+            if not self.family_private and self.payment_default_provider != "yookassa" and not self.beta_simulation:
                 raise ValueError("A simulated beta requires isolated stub adapters in dev or staging")
             if self.payment_default_provider == "yookassa" and (not self.yookassa_shop_id or not self.yookassa_secret_key):
                 raise ValueError("Beta shop credentials are missing")

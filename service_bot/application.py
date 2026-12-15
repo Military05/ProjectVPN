@@ -15,6 +15,7 @@ import shop_views
 import staff_controls
 import support
 import views
+from vpn_bridge import routes as vpn
 from config import Config
 from storage import (
     anchor,
@@ -77,6 +78,8 @@ async def client_action(db, cfg, e):
     if action == "home":
         return await home(db, cfg, e)
     mode, _, service = action.partition(":")
+    if mode == "ui2":
+        return await vpn.start(db, cfg, e)
     if mode == "cycle":
         return await cycle_admin.handle(db, cfg, e)
     if mode == "shift":
@@ -328,6 +331,14 @@ async def staff_event(db, cfg, e):
 
 
 async def dispatch(store, cfg: Config, e: Event):
+    result = await _dispatch(store, cfg, e)
+    if isinstance(result, vpn.Request):
+        # Both deduplication and intent recording must commit before any HTTP call.
+        return await vpn.resolve(store, cfg, result)
+    return result
+
+
+async def _dispatch(store, cfg: Config, e: Event):
     if e.anonymous_group and (e.private or e.action is not None or e.chat != cfg.group):
         return "Нет доступа"
     if e.private:

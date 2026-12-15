@@ -6,6 +6,7 @@ import re
 import order_history
 import orders
 import shop_views
+from vpn_bridge import routes as vpn
 from storage import delivered_button, row, rows, screen, select
 
 ACTIONS = {
@@ -36,6 +37,8 @@ async def show_existing(db, cfg, e, service):
 
 async def catalog(db, cfg, e, service, page=0, notice=None):
     uid = e.uid
+    if service == "vpn" and vpn.enabled(cfg, uid):
+        return vpn.Request(e)
     if service in shop_views.PREVIEWS:
         # A preview must not direct messages to a support thread.
         await db.execute("DELETE FROM selection WHERE user_id=%s", (uid,))
@@ -75,6 +78,8 @@ async def choose(db, cfg, e, tid, version, *, add):
             )
         return BAD_BUTTON
     service = plan["service"]
+    if service in shop_views.PREVIEWS:
+        return await catalog(db, cfg, e, service)
     if await show_existing(db, cfg, e, service):
         return
     existing = await row(
@@ -128,7 +133,7 @@ async def contents(db, uid):
 
 def confirmation(uid, items):
     """A changed line invalidates the whole review, including old keyboards."""
-    if not items or any(not item["available"] or item["blocked_id"] for item in items):
+    if not items or any(item["service"] in shop_views.PREVIEWS or not item["available"] or item["blocked_id"] for item in items):
         return None
     ids = ",".join(str(item["line_id"]) for item in items)
     token = hashlib.blake2s(f"{uid}:{ids}".encode(), digest_size=16).hexdigest()

@@ -3,6 +3,8 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
+from vpn_bridge.client import Endpoint
+
 DEFAULT_BILLING_ZONE = ZoneInfo("Europe/Amsterdam")
 
 
@@ -14,6 +16,7 @@ class Config:
     names: Mapping[str, str]
     billing_timezone: ZoneInfo = DEFAULT_BILLING_ZONE
     billing_staff: AbstractSet[int] = frozenset()
+    vpn: Endpoint | None = None
 
     def __post_init__(self):
         if (
@@ -41,6 +44,7 @@ class Config:
                     for i in env.get("BILLING_STAFF_IDS", "").split(",")
                     if i.strip()
                 ),
+                vpn=Endpoint.load(env),
             )
         except KeyError as error:
             raise ValueError(f"В .env отсутствует {error.args[0]}") from None

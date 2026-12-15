@@ -1,0 +1,115 @@
+"""Server-to-server API. Only opaque, local stand settings cross the process boundary."""
+import asyncio
+import re
+from dataclasses import dataclass, field
+
+import aiohttp
+
+
+BUYERS = tuple(range(8_000_000_000_001_001, 8_000_000_000_001_005))
+
+
+class Unavailable(Exception):
+    """Details of upstream exceptions must never reach chats or HTTP responses."""
+
+
+class Rejected(Exception):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    base: str
+    key: str = field(repr=False)
+    admin: bool = False
+
+    def __post_init__(self):
+        match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", self.base)
+        if not match or not 1024 <= int(match[1]) <= 65535:
+            raise ValueError("VPN beta requires a loopback port")
+        if not re.fullmatch(r"[a-f0-9]{64}", self.key):
+            raise ValueError("VPN beta requires a temporary key")
+
+    @classmethod
+    def load(cls, env, *, admin=False):
+        if env.get("FAMILY_VPN_BETA", "").lower() != "true":
+            return None
+        if any(env.get(k, "").lower() != "false" for k in (
+            "CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED"
+        )):
+            raise ValueError("External delivery must be disabled")
+        name = "FAMILY_VPN_ADMIN_KEY" if admin else "FAMILY_VPN_INTERNAL_KEY"
+        return cls(env["FAMILY_VPN_URL"], env[name], admin)
+
+
+def enabled(cfg, uid):
+    return cfg.vpn is not None and not cfg.vpn.admin and uid in BUYERS
+
+
+class Client:
+    def __init__(self, endpoint, uid=None):
+        if endpoint is None or (uid is not None if endpoint.admin else uid not in BUYERS):
+            raise Rejected("forbidden")
+        self.endpoint = endpoint
+        self.uid = uid
+
+    async def __aenter__(self):
+        header = "X-Admin-Token" if self.endpoint.admin else "X-Internal-Api-Key"
+        self.session = aiohttp.ClientSession(
+            headers={header: self.endpoint.key},
+            trust_env=False,
+            timeout=aiohttp.ClientTimeout(total=2.5, connect=0.8),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        )
+        return self
+
+    async def __aexit__(self, *_):
+        await self.session.close()
+
+    async def request(self, method, path, **kwargs):
+        # Never follow payment URLs, redirects or a URL supplied by a message.
+        if not re.fullmatch(r"[a-z0-9-]+(?:/[a-z0-9-]+)*", path):
+            raise Rejected("invalid_path")
+        prefix = "/admin/" if self.endpoint.admin else "/bot/"
+        try:
+            async with self.session.request(
+                method, self.endpoint.base + prefix + path, allow_redirects=False, **kwargs
+            ) as response:
+                if response.status >= 500 or response.status in (408, 429):
+                    raise Unavailable()
+                if response.status == 404:
+                    raise Rejected("not_found")
+                if response.status == 409:
+                    payload = await response.json()
+                    code = payload.get("code") if isinstance(payload, dict) else None
+                    if code in ("offer_changed", "sales_paused", "capacity_unavailable"):
+                        raise Rejected(code)
+                    raise Rejected("conflict")
+                if response.status != 200:
+                    raise Unavailable()
+                data = await response.json()
+                if not isinstance(data, (dict, list)):
+                    raise Unavailable()
+                return data
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError):
+            raise Unavailable() from None
+
+    async def get(self, path, **params):
+        if not self.endpoint.admin and path != "tariffs":
+            params["telegram_id"] = self.uid
+        return await self.request("GET", path, params=params)
+
+    async def post(self, path, **payload):
+        if self.endpoint.admin:
+            raise Rejected("read_only")
+        return await self.request("POST", path, json={**payload, "telegram_id": self.uid})
+
+    async def account(self):
+        dashboard = await self.get("dashboard")
+        if dashboard.get("user") is None:
+            await self.post("register", name_or_nick=f"Участник {BUYERS.index(self.uid)+1:02}")
+            dashboard = await self.get("dashboard")
+        orders, periods = await asyncio.gather(self.get("orders"), self.get("periods"))
+        return dashboard, orders, periods

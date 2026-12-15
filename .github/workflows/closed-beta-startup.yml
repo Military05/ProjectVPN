@@ -1,0 +1,25 @@
+name: Closed beta container startup
+
+on:
+  push:
+    branches:
+      - codex/qa-01-upgrades
+    paths:
+      - .github/workflows/closed-beta-startup.yml
+      - ops/ci/closed-beta-startup.sh
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build a local application image
+        run: docker build --tag "projectvpn-beta:$GITHUB_SHA" .
+      - name: Start isolated services, verify readiness and discard temporary data
+        run: bash ops/ci/closed-beta-startup.sh

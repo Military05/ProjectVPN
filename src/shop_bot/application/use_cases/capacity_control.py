@@ -35,9 +35,40 @@ class CapacityControl:
     expiry_policy: ExpiryPolicy
     notifications: bool
 
+    async def pilot_status(self) -> dict[str, Any]:
+        async with self.capacity.uow_factory() as uow:
+            return await uow.audit.pilot()
+
+    async def pilot_action(
+        self, *, action: str, revision: int, operator: str, cause: str | None, reference: str | None,
+    ) -> dict[str, Any]:
+        async with self.capacity.uow_factory() as uow:
+            current = await uow.audit.pilot(update=True)
+            if revision != current["revision"]:
+                raise ConflictError("Refresh the incident before acting")
+            if action == "stop" and cause:
+                state = {"cause": cause, "reported_by": operator}
+            elif action == "acknowledge" and current["action"] == "stop" and reference:
+                state = {"cause": current["cause"], "reported_by": current["reported_by"],
+                         "acknowledged_by": operator, "containment": reference}
+            elif action == "resume" and current["action"] == "acknowledge" and reference:
+                if self.capacity.policy.sales_paused:
+                    raise ConflictError("Deployment pause is still set")
+                state = {key: current[key] for key in ("cause", "reported_by", "acknowledged_by", "containment")}
+                state.update(verified_by=operator, evidence=reference)
+            else:
+                raise ConflictError("Incident response or verification required")
+            state.update(action=action, previous_revision=revision)
+            new_revision = await uow.audit.append(
+                event_name=AuditEventName.PILOT_SALES, aggregate_type=AuditAggregateType.PILOT,
+                aggregate_id=1, created_at=self.capacity.clock(), payload=state,
+            )
+        return {"paused": action != "resume", "revision": new_revision, "action": action}
+
     async def overview(self) -> dict[str, Any]:
         now, policy = self.capacity.clock(), self.capacity.policy
         async with self.capacity.uow_factory() as uow:
+            incident = await uow.audit.pilot()
             inventory = await uow.capacity.inventory(now)
             counts = {(r["pool_id"], r["server_id"]): r for r in await uow.capacity.location_counts(now)}
             waiting = await uow.capacity.deliveries()
@@ -71,7 +102,7 @@ class CapacityControl:
                     })
         return {
             "enabled": policy.enabled, "notifications": self.notifications, "as_of": now,
-            "sales_paused": policy.sales_paused,
+            "sales_paused": policy.sales_paused or incident["paused"], "pilot": incident,
             "pools": pools, "locations": locations, "reopen_seconds": policy.reopen_seconds,
             "orders": [{"id": r["payment_order_id"], "age": _age(now, r["waiting_since"]), "status": r["status"],
                         "choice": r["choice"], "alerted": bool(r["alerted_at"]), "offered": bool(r["offered_at"]),

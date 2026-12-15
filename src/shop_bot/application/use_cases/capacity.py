@@ -75,7 +75,10 @@ class Capacity:
             if not self.policy.enabled:
                 return {"enabled": False, "locations": [], "current_server_id": location, "requested_server_id": server_id}
             rows = await uow.capacity.inventory(now)
-            paused = self.policy.sales_paused or (bool(rows) and all(not row["sales_enabled"] for row in rows))
+            incident = await uow.audit.pilot()
+            paused = self.policy.sales_paused or incident["paused"] or (
+                bool(rows) and all(not row["sales_enabled"] for row in rows)
+            )
             if paused and active and active.id and not await uow.subscriptions.get_current_period_entity(active.id, now):
                 profile = None
             for row in rows:
@@ -98,7 +101,7 @@ class Capacity:
     async def allow_during_pause(
         self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None, transition_id: UUID | None,
     ) -> None:
-        if not self.policy.sales_paused:
+        if not self.policy.sales_paused and not (await uow.audit.pilot())["paused"]:
             return
         current = await uow.subscriptions.get_active_entity_for_user(order.user_id, for_update=True)
         if current and current.id and current.tariff_id == order.tariff_id and not transition_id:

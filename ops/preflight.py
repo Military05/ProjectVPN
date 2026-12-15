@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ipaddress
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import httpx
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
@@ -36,18 +38,21 @@ def public_https(value: str) -> bool:
         return False
 
 
-def inspect_profile(source: Path, expected: str, initial: bool) -> list[str]:
+def inspect_profile(
+    source: Path, expected: str, initial: bool, *, pilot: bool = False, network: bool = False,
+) -> list[str]:
     if not source.is_file() or source.is_symlink() or (source.stat().st_mode & 0o777) != 0o600:
         return ["use_private_regular_file_0600"]
     values = {k: v or "" for k, v in dotenv_values(source, interpolate=False).items()}
     bad = []
+    external = expected == "production" or pilot or values.get("PAYMENT_DEFAULT_PROVIDER") == "yookassa"
     if values.get("APP_ENV") != expected:
         bad.append("APP_ENV")
     required = ["DATABASE_URL", "REDIS_URL", "BOT_TOKEN", "INTERNAL_API_KEY", "ADMIN_API_TOKEN",
                 "NODE_AGENT_SHARED_SECRET", "NODE_AGENT_NODE_KEY", "NODE_AGENT_KEY_ID", "WORKER_QUEUE_NAME"]
     if initial:
         required += ["POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"]
-    if expected == "production":
+    if external:
         required += ["BOT_SUPPORT_USERNAME", "YOOKASSA_SHOP_ID", "YOOKASSA_SECRET_KEY", "XUI_USERNAME",
                      "XUI_PASSWORD", "NODE_AGENT_PUBLIC_HOST", "NODE_AGENT_SNI", "NODE_AGENT_PUBLIC_KEY",
                      "NODE_AGENT_SHORT_ID"]
@@ -75,7 +80,7 @@ def inspect_profile(source: Path, expected: str, initial: bool) -> list[str]:
             bad.append("REDIS_URL")
     except ValueError:
         bad.append("REDIS_URL")
-    if expected == "production":
+    if external:
         for key in ("PUBLIC_API_BASE_URL", "PUBLIC_PAYMENT_WEBHOOK_URL", "YOOKASSA_RETURN_URL",
                     "PAYMENT_RETURN_URL"):
             if not public_https(values.get(key, "")):
@@ -111,7 +116,14 @@ def inspect_profile(source: Path, expected: str, initial: bool) -> list[str]:
         os.environ.update(original)
     if settings.auto_seed_demo_data or settings.demo_node_auto_register or settings.debug:
         bad.append("disable_demo_and_debug")
-    if not settings.new_sales_paused and settings.payment_default_provider == "yookassa":
+    if pilot:
+        if not settings.closed_beta_enabled:
+            bad.append("closed_beta_participants_required")
+        if not settings.capacity_direct_quota and not settings.capacity_managed_node_ids:
+            bad.append("pilot_needs_a_route")
+        if not settings.bot_support_username:
+            bad.append("pilot_needs_a_support_contact")
+    if (pilot or not settings.new_sales_paused) and settings.payment_default_provider == "yookassa":
         if not settings.capacity_reservations_enabled or not settings.payment_reconciliation_enabled:
             bad.append("sales_need_capacity_and_payment_checks")
         if settings.vpn_expiry_mode != "repair":
@@ -120,18 +132,67 @@ def inspect_profile(source: Path, expected: str, initial: bool) -> list[str]:
             bad.append("direct_route_missing_from_expiry_delivery")
         if set(settings.capacity_managed_node_ids) - set(settings.vpn_expiry_node_ids):
             bad.append("managed_nodes_missing_from_expiry_delivery")
-    if expected == "production":
+    if external:
         if settings.payment_default_provider != "yookassa" or settings.panel_mode != "xui" or settings.node_agent_runtime_mode != "xui":
             bad.append("production_adapters")
         if not settings.node_http_verify_tls:
             bad.append("node_tls_verification")
-        if settings.worker_queue_name in ("shopbot", "shopbot-staging"):
+        if expected == "production" and settings.worker_queue_name in ("shopbot", "shopbot-staging"):
             bad.append("separate_production_queue")
+        if expected == "staging" and (not settings.closed_beta_enabled or settings.worker_queue_name in ("shopbot", "shopbot-production")):
+            bad.append("isolate_staging_sales_and_queue")
     elif settings.payment_default_provider == "dummy" and (
         settings.panel_mode != "stub" or settings.node_agent_runtime_mode != "stub"
     ):
         bad.append("isolate_dummy_payments_from_live_panels")
+    if network and not bad:
+        if not external:
+            bad.append("external_profile_required")
+        else:
+            bad.extend(asyncio.run(check_endpoints(values, settings)))
     return sorted(set(bad))
+
+
+async def check_endpoints(values: dict[str, str], settings: Settings) -> list[str]:
+    """Strict TLS, no redirects and no payment creation. Called only by explicit opt-in."""
+    from shop_bot.infrastructure.payments.yookassa import YooKassaAdapter
+
+    async def probe(label: str, url: str) -> str | None:
+        try:
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=6) as client:
+                async with client.stream("GET", url) as response:
+                    if label == "webhook":
+                        allowed = {method.strip() for method in response.headers.get("allow", "").split(",")}
+                        ok = response.status_code == 405 and "POST" in allowed
+                    elif label == "readiness":
+                        body = bytearray()
+                        async for part in response.aiter_bytes():
+                            if len(part) + len(body) > 1024:
+                                return "readiness_unexpected_response"
+                            body.extend(part)
+                        ok = response.status_code == 200 and json.loads(body) == {"status": "ready"}
+                    else:
+                        ok = 200 <= response.status_code < 300
+                    return None if ok else label + "_unexpected_response"
+        except (ValueError, httpx.HTTPError):
+            return label + "_dns_tls_or_http"
+
+    async def shop() -> str | None:
+        try:
+            async with asyncio.timeout(8):
+                await YooKassaAdapter(settings).verify_merchant()
+        except Exception:
+            return "shop_identity_status_or_mode"
+        return None
+
+    endpoints = [
+        ("readiness", values["PUBLIC_API_BASE_URL"].rstrip("/") + "/health/ready"),
+        ("webhook", values["PUBLIC_PAYMENT_WEBHOOK_URL"]),
+        ("return", values["PAYMENT_RETURN_URL"]),
+    ]
+    if values["YOOKASSA_RETURN_URL"] != values["PAYMENT_RETURN_URL"]:
+        endpoints.append(("provider_return", values["YOOKASSA_RETURN_URL"]))
+    return [error for error in await asyncio.gather(shop(), *(probe(*item) for item in endpoints)) if error]
 
 
 if __name__ == "__main__":
@@ -139,15 +200,25 @@ if __name__ == "__main__":
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--environment", choices=("staging", "production"), required=True)
     parser.add_argument("--initialize-postgres", action="store_true")
+    parser.add_argument("--pilot", action="store_true", help="Require a closed group and sales-ready external adapters")
+    parser.add_argument("--network", action="store_true", help="Check public TLS routes and merchant identity via GET")
     args = parser.parse_args()
+    network_attempted = False
     try:
-        issues = inspect_profile(args.profile, args.environment, args.initialize_postgres)
+        issues = inspect_profile(args.profile, args.environment, args.initialize_postgres, pilot=args.pilot)
         heads = sorted(_heads())
         if len(heads) != 1:
             issues.append("multiple_schema_heads")
+        if not issues and args.network:
+            if args.environment != "production" and not args.pilot:
+                issues.append("network_requires_external_pilot")
+            else:
+                network_attempted = True
+                issues = inspect_profile(args.profile, args.environment, args.initialize_postgres,
+                                         pilot=args.pilot, network=True)
     except Exception as exc:
         issues = [type(exc).__name__]
         heads = []
     print(json.dumps({"environment": args.environment, "configuration_ok": not issues, "issues": issues,
-                      "expected_schema": heads, "network_checked": False}, indent=2))
+                      "expected_schema": heads, "network_checked": network_attempted}, indent=2))
     sys.exit(1 if issues else 0)

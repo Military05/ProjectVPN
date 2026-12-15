@@ -389,6 +389,7 @@
       }),
       markPaid: () => markPaymentPaid(Number(id)),
       financeDetail: () => openFinanceCase(Number(id)),
+      pilotAction: () => openPilotAction(),
       capacitySales: () => openCapacityAction(Number(id)),
       compensate: () => openCapacityAction(null),
       recordRefund: () => openRefundForm(Number(id)),
@@ -552,6 +553,7 @@
         `,
       })}
       ${renderErrorSummary()}
+      ${renderPilotControl(true)}
       ${renderDutyIncidents()}
       ${warnings.length ? alertBox("warning", "Что требует внимания", warnings.join(" ")) : ""}
       <section class="grid-4" aria-label="Ключевые метрики">
@@ -966,6 +968,15 @@
     const token = state.token;
     if (!token || state.loading || document.hidden) return;
     try {
+      const runtime = await apiRequest("/admin/runtime").catch(() => null);
+      if (state.token !== token) return;
+      if (runtime?.pilot && runtime.pilot.revision !== state.data.runtime?.pilot?.revision) {
+        state.data.runtime = runtime;
+        const paused = runtime.pilot.paused;
+        showToast(paused ? "warning" : "info", paused ? "Пауза новых покупок" : "Сверка подтверждена",
+          pilotReasons[runtime.pilot.cause] || "Обновлены настройки продаж.");
+        if (["dashboard", "capacity"].includes(state.route) && !$("#modal-root").innerHTML.trim()) renderRoute();
+      }
       const summary = await apiRequest("/admin/payment-reports");
       const alerts = await apiRequest("/admin/operations/alerts").catch(() => null);
       if (state.token === token && alerts?.enabled) {
@@ -1073,6 +1084,69 @@
       ${entries || "<p class='muted'>Поступлений и возвратов за сутки нет.</p>"}</details>`;
   }
 
+  const pilotReasons = {
+    duplicate: "Повторная операция", mismatch: "Расхождение сумм",
+    revocation: "Ошибочный отзыв доступа", recovery: "Восстановление недоступно",
+    other: "Другой инцидент",
+  };
+
+  function pilotStep(pilot) {
+    return pilot.action === "stop" ? "acknowledge" : pilot.paused ? "resume" : "stop";
+  }
+
+  function renderPilotControl(onlyActive) {
+    const runtime = state.data.runtime;
+    const pilot = runtime?.pilot;
+    if (!pilot || (onlyActive && !pilot.paused)) return "";
+    const action = pilotStep(pilot);
+    const label = { stop: "Остановить новые покупки", acknowledge: "Принять инцидент", resume: "Подтвердить сверку" }[action];
+    const reason = pilotReasons[pilot.cause] || "";
+    const summary = pilot.paused
+      ? `${reason}. Сообщил сотрудник ${pilot.reported_by}. ${action === "resume" ? "Инцидент в работе. До возобновления нужна сверка." : "Нужна реакция дежурного."}`
+      : `Участников закрытой беты: ${runtime.closed_beta ? runtime.participants : "список отключён"}. Принятые заказы сохраняются при паузе.`;
+    return `<article class="card stack-sm">
+      ${alertBox(pilot.paused ? "warning" : "info", pilot.paused ? "Новые покупки остановлены" : "Управление продажами", summary)}
+      <div class="actions"><button type="button" class="btn btn-secondary" data-action="pilotAction"
+        ${action === "resume" && runtime.deployment_pause ? "disabled" : ""}>${label}</button></div></article>`;
+  }
+
+  function openPilotAction() {
+    const current = state.data.runtime?.pilot;
+    if (!current) return;
+    const action = pilotStep(current);
+    const title = { stop: "Пауза новых покупок", acknowledge: "Принять инцидент в работу", resume: "Возобновить покупки после сверки" }[action];
+    const subtitle = {
+      stop: "Остановятся новые покупки во всех локациях. Продления текущего профиля и исполнение принятых заказов сохранятся.",
+      acknowledge: "Проверьте принятые заказы. Остановите проблемный обработчик отдельно и зафиксируйте действие в журнале.",
+      resume: "Устраните причину и повторите затронутые сценарии. Возобновление действует в пределах текущей группы и квот.",
+    }[action];
+    openDialog({
+      title, subtitle,
+      body: `<form id="pilot-form" class="stack">${operatorField()}
+        ${action === "stop" ? selectField("cause", "Причина", Object.entries(pilotReasons), { required: true }) :
+          field("reference", action === "resume" ? "Номер протокола повторной проверки" : "Номер записи о принятых мерах",
+            "text", { required: true, maxlength: "120", help: "Без ключей, паролей и данных покупателей" })}</form>`,
+      footer: `<button type="button" class="btn btn-ghost" data-dialog-close>Отмена</button>
+        <button type="submit" class="btn btn-primary" form="pilot-form">${action === "resume" ? "Сверено, возобновить" : "Подтвердить"}</button>`,
+      onMount: (root) => {
+        const form = $("#pilot-form", root);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const body = { ...getFormPayload(form), action, revision: current.revision };
+          if (action !== "stop" && body.reference.length < 3) {
+            showFormErrors(form, { reference: "Укажите номер записи из журнала." });
+            return;
+          }
+          await submitDialogForm(form, async () => {
+            await apiRequest("/admin/pilot", { method: "POST", body: JSON.stringify(body) });
+            state.financeOperator = body.operator;
+            await refreshAfterMutation("Решение сохранено", title);
+          });
+        });
+      },
+    });
+  }
+
   function renderCapacity() {
     const snapshot = state.data.capacity;
     if (state.errors.capacity || !snapshot?.pools) {
@@ -1093,7 +1167,8 @@
       { label: "Оплатили и ждут", render: (row) => titleCell(row.waiting, row.oldest == null ? "" : `Дольше всех · ${age(row.oldest)}`) },
     ];
     return `<div class="stack-lg">
-      ${snapshot.sales_paused ? alertBox("warning", "Общая пауза продаж", "Новые заказы отключены настройкой NEW_SALES_PAUSED. Показаны физически доступные места. Продления доступны.") : ""}
+      ${renderPilotControl(false)}
+      ${state.data.runtime?.deployment_pause ? alertBox("warning", "Общая пауза продаж", "Новые заказы отключены настройкой NEW_SALES_PAUSED. Продления доступны.") : ""}
       ${!snapshot.enabled ? alertBox("warning", "Контроль мест выключен", "Отображается расчёт доступности. Пауза продаж станет доступна после включения бронирования.") : ""}
       <section class="grid-3">
         ${statCard("Свободно на узлах", total("free"), "Без повторного счёта общих адресов")}

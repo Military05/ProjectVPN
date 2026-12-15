@@ -43,6 +43,7 @@ class DrainServer(uvicorn.Server):
         application.state.draining = False
         super().__init__(uvicorn.Config(
             application, host=settings.host, port=settings.port, reload=False,
+            access_log=not settings.closed_beta_enabled,
             timeout_graceful_shutdown=settings.shutdown_grace_seconds,
         ))
 

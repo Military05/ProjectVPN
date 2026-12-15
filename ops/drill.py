@@ -207,6 +207,11 @@ def drill(pg_bin: Path, redis: Path, tmp: Path) -> dict:
             {**charge, "order_id": 3, "operation_id": "late", "payment_id": "late"},
         ], [{"client_uuid": client_id, "server_endpoint_id": 1, "expires": expiry}])
         require(report["database"] == expected, "recovered_totals_changed")
+        require(not report["eligible_for_review"] and not report["holds"]["missing_statement_effects"],
+                "incomplete_recovery_checks")
+        missing = audit(restored, metadata, [charge], [])
+        require(missing["holds"]["missing_statement_effects"] == 1 and missing["panel"]["missing"] == 1,
+                "incomplete_exports_not_detected")
         require(report["holds"]["remote_tasks_to_reconcile"] == 1, "ambiguous_work_was_not_flagged")
         require(not any(report["panel"].values()) and empty_redis(queue), "panel_or_queue_mismatch")
         require(report["manual_review"] == [{"row": 3, "reason": "missing_order", "action": "manual_review"}],

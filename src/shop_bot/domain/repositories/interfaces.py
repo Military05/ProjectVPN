@@ -616,6 +616,8 @@ class MaintenanceRepository(Protocol):
 
 
 class AuditRepository(Protocol):
+    async def pilot(self, *, update: bool = False) -> dict[str, Any]: ...
+
     async def append(
         self,
         *,

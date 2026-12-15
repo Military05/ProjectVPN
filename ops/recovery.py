@@ -104,6 +104,9 @@ def counts(pg: Pg) -> dict[str, Any]:
             'pending_payments', (SELECT COUNT(*) FROM payment_orders WHERE status='pending'),
             'pending_delivery', (SELECT COUNT(*) FROM access_fulfillments WHERE status IN ('paid_waiting','issuing')),
             'future_changes', (SELECT COUNT(*) FROM tariff_transitions WHERE status IN ('scheduled','review')),
+            'unlinked_settlements', (SELECT COUNT(*) FROM provider_transactions t
+                 WHERE t.transaction_status='succeeded' AND t.transaction_type IN ('payment_paid','refund_succeeded')
+                    AND NOT EXISTS (SELECT FROM payment_effects e WHERE e.provider_transaction_id=t.provider_transaction_id)),
             'pending_events', (SELECT COUNT(*) FROM payment_events WHERE status IN ('received','processing','failed')),
             'ambiguous_notices', (SELECT COUNT(*) FROM capacity_notices WHERE status IN ('sending','uncertain')),
             'pending_tasks', (SELECT COUNT(*) FROM (
@@ -154,8 +157,12 @@ def audit(pg: Pg, prepared: dict[str, Any], payments: list[dict[str, Any]], pane
     by_order: dict[int, list[dict[str, Any]]] = {}
     for item in known:
         by_order.setdefault(item["order_id"], []).append(item)
+    # A missing statement line is as important as an unmatched external row.
+    # This comparison assumes a complete export for the database being restored.
+    booked = {(r["provider"], r["kind"], r["operation_id"]) for r in known if r["operation_id"]}
     exceptions = []
     seen = set()
+    matched = set()
     for line, payment in enumerate(payments, 1):
         key = tuple(payment.get(k) for k in ("provider", "kind", "operation_id"))
         order = by_order.get(payment.get("order_id"), [])
@@ -177,6 +184,8 @@ def audit(pg: Pg, prepared: dict[str, Any], payments: list[dict[str, Any]], pane
             reason = None
         if reason:
             exceptions.append({"row": line, "reason": reason, "action": "manual_review"})
+        else:
+            matched.add(key)
         seen.add(key)
     expected = json.loads(pg.sql("""
         WITH coverage AS (
@@ -199,12 +208,15 @@ def audit(pg: Pg, prepared: dict[str, Any], payments: list[dict[str, Any]], pane
         "wrong_expiry": sum(local[k] != remote[k] for k in local.keys() & remote.keys()),
     }
     holds = {
-        "provider_review": len(exceptions), "remote_tasks_to_reconcile": stats["ambiguous_tasks"],
+        "provider_review": len(exceptions), "missing_statement_effects": len(booked - matched),
+        "remote_tasks_to_reconcile": stats["ambiguous_tasks"], "pending_payment_events": stats["pending_events"],
+        "unlinked_settlements": stats["unlinked_settlements"],
         "notices_to_reconcile": stats["ambiguous_notices"], "pending_payment_checks": stats["pending_payments"],
         "panel_differences": sum(differences.values()),
     }
     return {"database": stats, "provider_rows": len(payments), "manual_review": exceptions, "holds": holds,
-            "panel": differences, "actions_sent": 0, "mode": "report_only", "cutover": "blocked"}
+            "panel": differences, "actions_sent": 0, "mode": "report_only", "cutover": "blocked",
+            "eligible_for_review": not any(holds.values())}
 
 
 def cli() -> int:

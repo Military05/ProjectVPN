@@ -16,6 +16,16 @@ class CapacityAction(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+class PilotAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    action: Literal["stop", "acknowledge", "resume"]
+    revision: int = Field(strict=True, ge=0, lt=2**63)
+    operator: str = Field(min_length=1, max_length=80)
+    cause: Literal["duplicate", "mismatch", "revocation", "recovery", "other"] | None = None
+    reference: str | None = Field(default=None, min_length=3, max_length=120)
+
+
 class CapacitySales(CapacityAction):
     enabled: bool = Field(strict=True)
 

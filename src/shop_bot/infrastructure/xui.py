@@ -66,14 +66,44 @@ class XuiClient:
             "enable": True,
             "expiryTime": expiry_ms,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        # addClient also rewrites the inbound. Serialize it with expiry changes
+        # and removals, including operations from other adapters in this process.
+        lock = _LOCKS.setdefault((self.base_url, inbound_id), asyncio.Lock())
+        async with lock, httpx.AsyncClient(timeout=self.timeout) as client:
             await self._login(client)
-            response = await client.post(
-                f"{self.base_url}/panel/api/inbounds/addClient",
-                json=_client_payload(inbound_id, client_payload),
-            )
-            response.raise_for_status()
-            self._validated_body(response)
+
+            async def already_applied() -> bool:
+                inbound = await self._get_inbound_with_client(client, inbound_id)
+                clients = _verified_clients(inbound, inbound_id)
+                if inbound.get("enable", True) is not True:
+                    raise RuntimeError("XUI inbound disabled")
+                matches = [row for row in clients if row["id"].lower() == client_uuid.lower()
+                           or row.get("email") == email]
+                if not matches:
+                    return False
+                if len(matches) != 1:
+                    raise RuntimeError("XUI client is ambiguous")
+                row = matches[0]
+                if (row["id"] != client_uuid or row.get("enable") is not True or row.get("email") != email
+                        or (row.get("flow") or "") != (flow or "") or row.get("expiryTime") != expiry_ms):
+                    raise RuntimeError("XUI client does not match the outstanding operation")
+                return True
+
+            if await already_applied():
+                return
+            try:
+                response = await client.post(
+                    f"{self.base_url}/panel/api/inbounds/addClient",
+                    json=_client_payload(inbound_id, client_payload),
+                )
+                response.raise_for_status()
+                self._validated_body(response)
+            except (HTTPError, RuntimeError):
+                if not await already_applied():
+                    raise
+                return
+            if not await already_applied():
+                raise RuntimeError("XUI client creation could not be verified")
 
     async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
         return await self._sync_expiry(client, None)

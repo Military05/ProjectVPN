@@ -71,7 +71,9 @@ def settings() -> Settings:
 )
 async def test_xui_add_rejects_malformed_or_logical_failure(monkeypatch: pytest.MonkeyPatch, bad_response: Response) -> None:
     monkeypatch.setattr(xui_module.httpx, "AsyncClient", ScriptedClient)
-    ScriptedClient.reset([("POST", Response({"success": True})), ("POST", bad_response)])
+    empty = Response({"success": True, "obj": {"id": 7, "settings": {"clients": []}}})
+    ScriptedClient.reset([("POST", Response({"success": True})), ("GET", empty),
+                          ("POST", bad_response), ("GET", empty)])
     with pytest.raises(RuntimeError):
         await XuiClient(settings()).add_client(
             inbound_id=7, client_uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -82,13 +84,20 @@ async def test_xui_add_rejects_malformed_or_logical_failure(monkeypatch: pytest.
 @pytest.mark.asyncio
 async def test_xui_add_propagates_exact_expiry_milliseconds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(xui_module.httpx, "AsyncClient", ScriptedClient)
-    ScriptedClient.reset([("POST", Response({"success": True})), ("POST", Response({"success": True}))])
+    row = {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "email": "client", "flow": "xtls-rprx-vision",
+           "enable": True, "expiryTime": 1787229296789}
+    ScriptedClient.reset([
+        ("POST", Response({"success": True})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": []}}})),
+        ("POST", Response({"success": True})),
+        ("GET", Response({"success": True, "obj": {"id": 7, "settings": {"clients": [row]}}})),
+    ])
     expires = datetime(2026, 8, 20, 12, 34, 56, 789000, tzinfo=UTC)
     await XuiClient(settings()).add_client(
         inbound_id=7, client_uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         email="client", flow="xtls-rprx-vision", expires_at=expires,
     )
-    _, url, kwargs = ScriptedClient.calls[1]
+    _, url, kwargs = ScriptedClient.calls[2]
     assert url.endswith("/panel/api/inbounds/addClient")
     assert kwargs["json"]["id"] == 7
     client, = json.loads(kwargs["json"]["settings"])["clients"]

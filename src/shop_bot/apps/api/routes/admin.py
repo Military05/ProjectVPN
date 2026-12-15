@@ -12,7 +12,7 @@ from shop_bot.core.security import require_admin_token
 from shop_bot.core.telemetry import history
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
-    PaymentCaseAction, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
+    PaymentCaseAction, PilotAction, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
 )
 from shop_bot.schemas.bot import TariffResponse
 
@@ -22,17 +22,26 @@ router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(requir
 @router.get("/runtime")
 async def runtime_info(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
     settings = container.settings
+    pilot = await container.applications.capacity_control.pilot_status()
     return {
         "version": settings.ops_revision, "environment": settings.app_env,
         "closed_beta": settings.closed_beta_enabled, "participants": len(settings.beta_telegram_ids),
         "simulated_payments": settings.beta_simulation,
-        "new_sales_paused": settings.new_sales_paused,
+        "new_sales_paused": settings.new_sales_paused or pilot["paused"],
+        "deployment_pause": settings.new_sales_paused, "pilot": pilot,
         "capacity_enabled": settings.capacity_reservations_enabled,
         "notifications_enabled": settings.capacity_notifications_enabled,
         "customer_messages_enabled": settings.customer_messages_enabled,
         "payment_checks": settings.payment_reconciliation_enabled,
         "expiry_mode": settings.vpn_expiry_mode, "grace_seconds": settings.shutdown_grace_seconds,
     }
+
+
+@router.post("/pilot")
+async def pilot_action(
+    payload: PilotAction, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.capacity_control.pilot_action(**payload.model_dump())
 
 
 @router.get("/notifications")

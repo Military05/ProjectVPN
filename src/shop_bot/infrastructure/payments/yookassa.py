@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -41,10 +42,29 @@ class YooKassaAdapter(PaymentAdapter):
         obj = ["POST /v3/payments", self.settings.yookassa_shop_id, order["idempotency_key"], self._invoice(order)]
         return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
+    async def verify_merchant(self) -> None:
+        """Fail closed before creating an invoice with a mismatched shop or environment."""
+        info = await self._fetch("me")
+        expected_test = not self.settings.is_production
+        if (info.get("account_id") != self.settings.yookassa_shop_id
+                or info.get("status") != "enabled"
+                or info.get("test") is not expected_test):
+            raise PaymentLookupError(LookupIssue.INVALID)
+
+    def _check_payment_mode(self, obj: Any) -> None:
+        expected_test = not self.settings.is_production
+        if self.settings.closed_beta_enabled and (
+            not isinstance(obj, dict) or obj.get("test") is not expected_test
+        ):
+            raise PaymentLookupError(LookupIssue.INVALID)
+
     async def create_payment(self, *, order: Mapping[str, Any], return_url: str) -> PaymentIntent:
         del return_url
         if not self.settings.yookassa_shop_id or not self.settings.yookassa_secret_key:
             raise RuntimeError("YooKassa credentials are not configured")
+        if self.settings.closed_beta_enabled:
+            async with asyncio.timeout(min(5.0, self.settings.request_timeout_seconds)):
+                await self.verify_merchant()
         payload = self._invoice(order)
         async with httpx.AsyncClient(timeout=self.settings.request_timeout_seconds) as client:
             response = await client.post(
@@ -54,6 +74,7 @@ class YooKassaAdapter(PaymentAdapter):
             )
             response.raise_for_status()
             body = response.json()
+        self._check_payment_mode(body)
         return PaymentIntent(
             provider=self.provider,
             provider_payment_id=self._object_id(body.get("id")),
@@ -254,6 +275,7 @@ class YooKassaAdapter(PaymentAdapter):
         )
 
     def _normalize_payment(self, obj: dict[str, Any]) -> VerifiedPaymentEvent:
+        self._check_payment_mode(obj)
         payment_id = self._object_id(obj.get("id"))
         raw_status = str(obj.get("status") or "").lower()
         status = self._normalize_status(raw_status)

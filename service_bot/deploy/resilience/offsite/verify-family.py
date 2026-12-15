@@ -19,6 +19,13 @@ def verify(src):
     with src.open("rb") as f:
         data = subprocess.run([str(tool), "open"], stdin=f, stdout=subprocess.PIPE,
                               check=True, timeout=120).stdout
+    hashes, dump, _ = verified_dump(data)
+    print("Расшифровка и контрольные суммы проверены. Файлов:",len(hashes))
+    print("Дамп",PurePosixPath(dump).name,"SHA-256",hashes[dump])
+
+
+def verified_dump(data):
+    """Return only the validated dump and hash index, without extracting files."""
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as doc:
         paths = {}
         total = 0
@@ -43,9 +50,9 @@ def verify(src):
                "opt/family/app/main.py", "etc/systemd/system/family-db.service"} <= paths.keys())
         dumps = [p for p in paths if re.fullmatch(r"var/backups/family/service-\d{8}T\d{6}Z\.dump", p)]
         check(len(dumps) == 1)
-        check(doc.extractfile(paths[dumps[0]]).read(5) == b"PGDMP")
-        print("Расшифровка и контрольные суммы проверены. Файлов:",len(paths))
-        print("Дамп",PurePosixPath(dumps[0]).name,"SHA-256",hashes[dumps[0]])
+        dump = doc.extractfile(paths[dumps[0]]).read()
+        check(dump.startswith(b"PGDMP"))
+        return hashes, dumps[0], dump
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -94,7 +95,18 @@ async def test_pending_order_rate_limit_idempotency_and_transient_errors(session
     assert failed.state == "unavailable"
     body, keys = order_view(failed)
     assert "do not show" not in body and f"№{lab.order}" in body
-    assert "https://t.me/fixture_support" in actions(keys)
+    url, = [urlsplit(action) for action in actions(keys) if action.startswith("https://t.me/")]
+    assert url.path == "/fixture_support"
+    assert parse_qs(url.query) == {"text": [f"Здравствуйте! Прошу проверить заказ №{lab.order}."]}
+    path = f"/admin/payment-orders/{lab.order}"
+    assert (await api.get(path)).status_code == 401
+    headers = {"X-Admin-Token": lab.settings.admin_api_token}
+    before = len(lab.requests)
+    response = await api.get(path, headers=headers)
+    assert response.status_code == 200 and response.json()["state"] == failed.state
+    assert (await api.get(path + "9", headers=headers)).status_code == 404
+    assert not set(response.json()) & {"metadata", "telegram_id", "user_id", "payment_url", "provider_payment_id"}
+    assert len(lab.requests) == before
     assert await lab.scalar("SELECT status FROM payment_orders") == "pending"
 
 

@@ -40,6 +40,19 @@ class CheckOrder:
             await notify_committed(self.job_queue, JobName.RECONCILE_PAYMENTS, order_id)
         return result
 
+    async def for_support(self, order_id: int) -> dict[str, Any]:
+        """Read the same customer status without requesting a provider check."""
+        async with self.uow_factory() as uow:
+            order = await uow.payments.get_order(order_id)
+            rows = await uow.checks.for_owner(order["user_id"], order_id=order_id) if order else []
+            if not rows:
+                raise NotFoundError("Order not found")
+            status = self._view(rows[0], self.clock())
+            return {key: status[key] for key in (
+                "payment_order_id", "state", "issuance", "created_at", "amount_minor", "currency",
+                "refunded_minor", "starts_at", "last_checked_at", "waiting_since",
+            )}
+
     async def history(self, *, telegram_id: int, before: int | None = None) -> dict[str, Any]:
         async with self.uow_factory() as uow:
             owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))

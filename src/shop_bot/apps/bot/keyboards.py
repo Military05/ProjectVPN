@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from urllib.parse import urlencode
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -20,6 +22,29 @@ WINDOWS_URL = "https://telegra.ph/Instrukciya-Windows-11-09"
 LINUX_URL = "https://telegra.ph/Instrukciya-Linux-11-09"
 
 
+def support_button(
+    username: str | None, order_id: int | None = None,
+) -> InlineKeyboardButton | None:
+    if not username or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
+        return None
+    target = f"https://t.me/{username}"
+    if order_id is not None and 0 < order_id < 2**63:
+        # A draft in the customer's chat. No account data, keys or provider URLs.
+        target += "?" + urlencode({"text": f"Здравствуйте! Прошу проверить заказ №{order_id}."})
+    return InlineKeyboardButton(text="Написать в поддержку", url=target)
+
+
+def with_support(
+    markup: InlineKeyboardMarkup, username: str | None, order_id: int | None = None,
+) -> InlineKeyboardMarkup:
+    button = support_button(username, order_id)
+    if not button:
+        return markup
+    rows = list(markup.inline_keyboard)
+    rows.insert(max(0, len(rows) - 1), [button])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def home_inactive_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -33,10 +58,7 @@ def home_inactive_keyboard() -> InlineKeyboardMarkup:
 
 
 def expiry_pending_keyboard(*, support_username: str | None, on_home: bool) -> InlineKeyboardMarkup:
-    support = (
-        InlineKeyboardButton(text="Написать в поддержку", url=f"https://t.me/{support_username}")
-        if support_username else _callback_button("Помощь", "ui2:help")
-    )
+    support = support_button(support_username) or _callback_button("Помощь", "ui2:help")
     return InlineKeyboardMarkup(inline_keyboard=[
         [_callback_button("Мой VPN" if on_home else "Обновить статус", "ui2:v")],
         [_callback_button("История заказов", "ui2:orders")],
@@ -201,6 +223,7 @@ def instructions_keyboard() -> InlineKeyboardMarkup:
 def help_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [_callback_button("История заказов", "ui2:orders")],
             [_callback_button("Мой VPN", "ui2:v")],
             [_callback_button("Инструкции", "ui2:i")],
             [_callback_button("Назад", "ui2:b:h")],

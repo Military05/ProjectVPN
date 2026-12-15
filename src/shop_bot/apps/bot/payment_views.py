@@ -3,9 +3,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from html import escape
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup
 
-from shop_bot.apps.bot.keyboards import _callback_button, _format_price
+from shop_bot.apps.bot.keyboards import _callback_button, _format_price, support_button
 from shop_bot.schemas.bot import BotOrderHistory, BotOrderStatus
 
 STATES = {
@@ -105,23 +105,31 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
         lines.append(f"Запрос принят · {_time(order.requested_at)}")
     if order.state in {"pending", "checking", "unavailable"} or order.issuance in {"preparing", "paid_waiting", "refund_requested"}:
         rows.append([_callback_button("Обновить статус", f"ui2:check:{order.payment_order_id}")])
-    if order.state in {"disputed", "unavailable", "refunded"} or order.refunded_minor or order.issuance == "preparing":
-        contact = f"@{order.support_username}" if order.support_username else "в поддержку"
-        lines.extend(["", f"Для уточнения напишите {contact} и укажите заказ №{order.payment_order_id}."])
-        rows.append([
-            InlineKeyboardButton(text="Написать дежурному", url=f"https://t.me/{order.support_username}")
-            if order.support_username else _callback_button("Помощь", "ui2:help")
-        ])
+    contact = support_button(order.support_username, order.payment_order_id)
+    if (order.state in {"disputed", "unavailable", "refunded"} or order.refunded_minor
+            or order.issuance in {"preparing", "paid_waiting", "refund_requested", "plan_review"}):
+        recipient = f"@{order.support_username}" if contact else "в поддержку"
+        lines.extend(["", f"Для проверки напишите {recipient} и укажите заказ №{order.payment_order_id}.",
+                      "Ключ VPN и данные карты отправлять не нужно."])
+        rows.append([contact or _callback_button("Помощь", "ui2:help")])
+    elif contact:
+        rows.append([contact])
     rows.append([_callback_button("История заказов", "ui2:orders")])
     rows.append([_callback_button("Главное меню", "ui2:h")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def retry_view(order_id: int | None, *, missing: bool = False) -> tuple[str, InlineKeyboardMarkup]:
+def retry_view(
+    order_id: int | None, *, missing: bool = False, support_username: str | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
     body = "Заказ не найден." if missing else "Сервис временно недоступен. Попробуйте позже."
     rows = []
     if order_id and not missing:
         body = f"Оплата заказа №{order_id}\n\n{body} Не платите повторно."
         rows.append([_callback_button("Проверить оплату", f"ui2:check:{order_id}")])
+    # Missing also covers someone else's order. Never confirm or prefill that number.
+    contact = support_button(support_username, None if missing else order_id)
+    if contact:
+        rows.append([contact])
     rows.append([_callback_button("История заказов", "ui2:orders"), _callback_button("Помощь", "ui2:help")])
     return body, InlineKeyboardMarkup(inline_keyboard=rows)

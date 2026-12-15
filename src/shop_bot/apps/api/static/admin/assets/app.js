@@ -861,8 +861,8 @@
 
   function openOrderSearch() {
     openDialog({
-      title: "Найти путь заказа",
-      subtitle: "Поиск по номеру среди всех страниц.",
+      title: "Найти заказ",
+      subtitle: "Введите номер из сообщения клиента. Поиск работает по всей базе.",
       body: `<form id="ops-search" class="stack">${field("order", "Номер заказа", "number", { required: true, min: 1, step: 1 })}</form>`,
       footer: `<button type="button" class="btn btn-ghost" data-dialog-close>Отмена</button>
         <button type="submit" class="btn btn-primary" form="ops-search">Найти</button>`,
@@ -878,12 +878,40 @@
     });
   }
 
+  function supportOrderSummary(order) {
+    const labels = {
+      checking: "Идёт проверка", unavailable: "Нет подтверждения", disputed: "Требуется разбор",
+      refunded: "Возвращено", preparing: "Готовим доступ", ready: "Доступ выдан", ended: "Срок закончился",
+      paid_waiting: "Ожидает места", plan_review: "Уточнение условий перехода", pending: "Ожидает оплаты",
+    };
+    const label = (code) => escapeHtml(Object.hasOwn(labels, code) ? labels[code] : financeLabel(code));
+    const details = [
+      ["Создан", formatDateTime(order.created_at)],
+      ["Возвращено", order.refunded_minor ? escapeHtml(formatMoney(order.refunded_minor, order.currency)) : null],
+      ["Выдача", order.issuance ? label(order.issuance) : null],
+      ["Начало периода", order.starts_at ? formatDateTime(order.starts_at) : null],
+      ["В ожидании с", order.waiting_since ? formatDateTime(order.waiting_since) : null],
+      ["Последняя проверка", order.last_checked_at ? formatDateTime(order.last_checked_at) : null],
+    ].filter(([, value]) => value);
+    return `<article class="card stack-sm">
+      <div class="card-header"><strong>${escapeHtml(formatMoney(order.amount_minor, order.currency))}</strong>
+        <span class="badge badge-info">${label(order.state)}</span></div>
+      ${details.map(([title, value]) => `<p>${title} · ${value}</p>`).join("")}
+      <p class="muted">Перед ответом проверьте, кому принадлежит заказ. Не запрашивайте ключ VPN или данные карты.</p>
+    </article>`;
+  }
+
+  let orderLookup = 0;
   async function openOrderOperations(id) {
     const token = state.token;
     if (!token || !Number.isSafeInteger(id) || id < 1) return;
+    const lookup = ++orderLookup;
     try {
-      const result = await apiRequest(`/admin/payment-orders/${id}/operations`);
-      if (state.token !== token) return;
+      const [order, result] = await Promise.all([
+        apiRequest(`/admin/payment-orders/${id}`),
+        apiRequest(`/admin/payment-orders/${id}/operations`).catch(() => ({ available: false, records: [] })),
+      ]);
+      if (state.token !== token || lookup !== orderLookup) return;
       const names = {
         checkout: "Создание счёта", payment: "Оплата", refund: "Возврат", webhook: "Входящее событие",
         issued: "Доступ выдан", renewal: "Продление", duplicate: "Повтор", delivery_waiting: "Ожидание выдачи",
@@ -909,13 +937,17 @@
       });
       const missing = result.available ? "За выбранный срок событий нет." : "Журнал операций выключен или временно недоступен.";
       openDialog({
-        title: `Путь заказа №${id}`,
-        subtitle: result.available ? `Последние 200 записей за ${result.retention_days} дн.` : "Журнал операций",
-        body: rows.length ? `<div class="stack">${rows.join("")}</div>` : alertBox("info", "Нет записей", missing),
+        title: `Заказ №${id}`,
+        subtitle: "Статус для клиента и путь заказа",
+        body: `<div class="stack">${supportOrderSummary(order)}${rows.length
+          ? `<h3>Последние события за ${Number(result.retention_days)} дн.</h3>${rows.join("")}`
+          : alertBox("info", "Путь заказа", missing)}</div>`,
         footer: `<button type="button" class="btn btn-primary" data-dialog-close>Закрыть</button>`,
       });
     } catch (error) {
-      if (state.token === token) showToast("danger", "Не удалось получить историю заказа", humanizeError(error));
+      if (state.token !== token || lookup !== orderLookup) return;
+      if (error.status === 404) showToast("warning", "Заказ не найден", "Сверьте номер с клиентом.");
+      else showToast("danger", "Не удалось получить заказ", humanizeError(error));
     }
   }
 
@@ -1354,7 +1386,7 @@
       ${pageHeader({
         title: "Платежи",
         description: "Заказы сгруппированы по статусу. Ручная отметка оплаты отделена подтверждением.",
-        actions: `<button class="btn btn-primary" type="button" data-action="findOrder">Найти путь заказа</button>
+        actions: `<button class="btn btn-primary" type="button" data-action="findOrder">Найти заказ</button>
           <button class="btn btn-secondary" type="button" data-action="reconcile">Сверить подписки</button>`,
       })}
       ${filterBar("payments", { placeholder: "Поиск по заказу, пользователю, провайдеру", statusOptions: statusOptions(["all", "created", "pending", "paid", "failed", "cancelled"]) })}

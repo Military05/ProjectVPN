@@ -118,6 +118,13 @@ async def list_vpn_configurations(
     return rows[:limit]
 
 
+@router.get("/payment-orders/{payment_order_id}")
+async def payment_order_summary(
+    payment_order_id: int = Path(gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.check_order.for_support(payment_order_id)
+
+
 @router.get("/payment-orders/{payment_order_id}/operations")
 async def order_operations(
     payment_order_id: int = Path(gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),

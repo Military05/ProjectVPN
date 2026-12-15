@@ -24,6 +24,7 @@ from shop_bot.apps.bot.keyboards import (
     INSTRUCTIONS_BUTTON,
     KEYS_BUTTON,
     backend_error_keyboard,
+    with_support,
     expiry_pending_keyboard,
     help_keyboard,
     home_active_pending_keyboard,
@@ -64,7 +65,9 @@ HELP_TEXT = """<b>Помощь</b>
 
 Если VPN не подключается — откройте инструкцию для вашего устройства.
 
-Если после оплаты доступ не появился, откройте «Историю заказов» и нажмите «Проверить оплату»."""
+Если после оплаты доступ не появился, откройте «Историю заказов» и нажмите «Проверить оплату».
+
+Для обращения достаточно номера заказа. Не присылайте ключ VPN, пароль или данные карты."""
 
 INSTRUCTIONS_TEXT = """<b>Как подключить VPN</b>
 
@@ -179,8 +182,10 @@ class TelegramBotController:
         provider: str,
         dedup_ttl_seconds: int,
         presenter: BotMessagePresenter | None = None,
+        support_username: str | None = None,
     ) -> None:
         self._backend = backend
+        self._support = support_username
         self._deduplicator = deduplicator
         self._dedup_ttl_seconds = dedup_ttl_seconds
         self._presenter = presenter or BotMessagePresenter()
@@ -249,7 +254,7 @@ class TelegramBotController:
     async def help_message(self, message: Message) -> None:
         if not await self._accept_message(message):
             return
-        await self._presenter.send_message(message, HELP_TEXT, reply_markup=help_keyboard())
+        await self._presenter.send_message(message, HELP_TEXT, reply_markup=with_support(help_keyboard(), self._support))
 
     async def instructions_message(self, message: Message) -> None:
         if not await self._accept_message(message):
@@ -290,7 +295,7 @@ class TelegramBotController:
         await self._presenter.render_callback(
             callback,
             HELP_TEXT,
-            reply_markup=help_keyboard(),
+            reply_markup=with_support(help_keyboard(), self._support),
             preserve_source=_is_artifact_source(callback),
         )
 
@@ -546,9 +551,11 @@ class TelegramBotController:
                 history = await self._backend.order_history(telegram_id=callback.from_user.id, before=number)
                 body, keyboard = history_view(history)
         except httpx.HTTPStatusError as exc:
-            body, keyboard = retry_view(order_id, missing=exc.response.status_code == 404)
+            body, keyboard = retry_view(
+                order_id, missing=exc.response.status_code == 404, support_username=self._support,
+            )
         except (httpx.HTTPError, ValueError):
-            body, keyboard = retry_view(order_id)
+            body, keyboard = retry_view(order_id, support_username=self._support)
         await self._presenter.replace_message(target, body, reply_markup=keyboard)
 
     async def legacy_buy_callback(self, callback: CallbackQuery) -> None:
@@ -569,7 +576,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("t"),
+                reply_markup=with_support(backend_error_keyboard("t"), self._support),
             )
             return
         await self._presenter.replace_message(
@@ -593,7 +600,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("h"),
+                reply_markup=with_support(backend_error_keyboard("h"), self._support),
             )
             return
         text, keyboard = _home_screen(dashboard)
@@ -615,7 +622,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("h"),
+                reply_markup=with_support(backend_error_keyboard("h"), self._support),
             )
             return
         text, keyboard = _home_screen(dashboard)
@@ -635,7 +642,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("t"),
+                reply_markup=with_support(backend_error_keyboard("t"), self._support),
             )
             return
         await self._render_tariffs(target, telegram_id=message.from_user.id, tariffs=tariffs)
@@ -657,7 +664,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("t"),
+                reply_markup=with_support(backend_error_keyboard("t"), self._support),
             )
             return
         await self._render_tariffs(target, telegram_id=callback.from_user.id, tariffs=tariffs)
@@ -697,7 +704,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("v"),
+                reply_markup=with_support(backend_error_keyboard("v"), self._support),
             )
             return
         text, keyboard = _my_vpn_screen(dashboard)
@@ -720,7 +727,7 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _backend_failure_text(exc),
-                reply_markup=backend_error_keyboard("v"),
+                reply_markup=with_support(backend_error_keyboard("v"), self._support),
             )
             return
         text, keyboard = _my_vpn_screen(dashboard)
@@ -774,10 +781,10 @@ class TelegramBotController:
             else:
                 await self._presenter.replace_message(
                     target, "Проверьте статус заказа перед повторной оплатой.",
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    reply_markup=with_support(InlineKeyboardMarkup(inline_keyboard=[
                         [InlineKeyboardButton(text="Проверить заказ", callback_data="ui2:orders")],
                         [InlineKeyboardButton(text="Тарифы", callback_data="ui2:t")],
-                    ]),
+                    ]), self._support),
                 )
             return
         except TariffUnavailableError:
@@ -792,12 +799,12 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 ORDER_ERROR_TEXT,
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                reply_markup=with_support(InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Проверить заказ", callback_data="ui2:orders")],
                     [InlineKeyboardButton(text="Повторить запрос", callback_data=(
                         f"ui2:plan:{transition_id}" if transition_id else f"ui2:loc:{tariff_id}:{server_id}:{intent_id}"
                     ))],
-                ]) if server_id else order_error_keyboard(tariff_id, intent_id),
+                ]) if server_id else order_error_keyboard(tariff_id, intent_id), self._support),
             )
             return
 
@@ -813,7 +820,9 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _payment_url_unavailable_text(order),
-                reply_markup=payment_unavailable_keyboard(order.payment_order_id),
+                reply_markup=with_support(
+                    payment_unavailable_keyboard(order.payment_order_id), self._support, order.payment_order_id,
+                ),
             )
             return
         if _is_local_url(payment_url):
@@ -821,7 +830,9 @@ class TelegramBotController:
                 await self._presenter.replace_message(
                     target,
                     _payment_url_unavailable_text(order),
-                    reply_markup=payment_unavailable_keyboard(order.payment_order_id),
+                    reply_markup=with_support(
+                        payment_unavailable_keyboard(order.payment_order_id), self._support, order.payment_order_id,
+                    ),
                 )
                 return
             await self._presenter.replace_message(
@@ -834,7 +845,9 @@ class TelegramBotController:
             await self._presenter.replace_message(
                 target,
                 _payment_url_unavailable_text(order),
-                reply_markup=payment_unavailable_keyboard(order.payment_order_id),
+                reply_markup=with_support(
+                    payment_unavailable_keyboard(order.payment_order_id), self._support, order.payment_order_id,
+                ),
             )
             return
         await self._presenter.replace_message(
@@ -890,12 +903,14 @@ def setup_router(
     deduplicator: RedisDeduplicator,
     provider: str,
     dedup_ttl_seconds: int,
+    support_username: str | None = None,
 ) -> Router:
     return TelegramBotController(
         backend=backend,
         deduplicator=deduplicator,
         provider=provider,
         dedup_ttl_seconds=dedup_ttl_seconds,
+        support_username=support_username,
     ).build_router()
 
 

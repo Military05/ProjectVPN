@@ -33,6 +33,7 @@ async def run_bot() -> None:
                 backend=backend, deduplicator=container.deduplicator,
                 provider=container.settings.payment_default_provider,
                 dedup_ttl_seconds=container.settings.bot_dedup_ttl_seconds,
+                support_username=container.settings.bot_support_username,
             )
         )
         await dispatcher.start_polling(bot, close_bot_session=False)

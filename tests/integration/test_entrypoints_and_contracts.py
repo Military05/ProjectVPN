@@ -41,6 +41,7 @@ API_CONTRACT = {
     ("GET", "/admin/subscriptions"),
     ("GET", "/admin/vpn-configurations"),
     ("GET", "/admin/payment-orders"),
+    ("GET", "/admin/payment-orders/{payment_order_id}"),
     ("GET", "/admin/payment-orders/{payment_order_id}/operations"),
     ("GET", "/admin/payment-cases"),
     ("GET", "/admin/payment-reports"),

@@ -155,15 +155,47 @@ def overrides(release):
         yield release / "templates" / name, UNITS / name
 
 
-def undo(ref):
+def undo(ref, *, automatic=False, check_only=False):
     release, candidate = paths(ref)
     previous = PARENT / ("before-" + ref)
     kept = Path("/opt/projectvpn/rollback") / ref
+    if not automatic:
+        # Never stop the live bot for a stale, unactivated or superseded release.
+        require(
+            (kept / "active").is_file()
+            and (kept / "schema-30").is_file()
+            and (kept / "seal.py").is_file()
+            and previous.is_dir()
+            and previous.resolve() == previous
+            and not candidate.exists()
+            and LIVE.resolve() == LIVE
+            and os.path.ismount(JAIL),
+            "rollback receipt",
+        )
+        for name in ("main.py", "admin/vpn.py", "vpn_bridge/private.py", "web/dist/index.html"):
+            require(
+                (LIVE / name).read_bytes() == (release / "family/app" / name).read_bytes(),
+                "unexpected active release",
+            )
+        require(
+            not any(
+                active(u)
+                for u in (
+                    "family-offsite.service",
+                    "family-backup.service",
+                    "family-restore-check.service",
+                )
+            ),
+            "wait for recovery job",
+        )
     for src, dst in overrides(release):
-        if dst.exists():
+        if dst.exists() or dst.is_symlink():
             require(
                 not dst.is_symlink() and dst.read_bytes() == src.read_bytes(), "unexpected override"
             )
+    if check_only:
+        print("previous release, receipt and active files verified", flush=True)
+        return
     invoke("systemctl", "stop", *SERVICES, timeout=30)
     for _, dst in overrides(release):
         if dst.is_file():
@@ -189,6 +221,7 @@ def undo(ref):
     started = time.time()
     invoke("systemctl", "start", *SERVICES)
     require(ready(started), "rollback requires manual check")
+    (kept / "active").unlink(missing_ok=True)
     print("previous app running, polling and panel healthy", flush=True)
 
 
@@ -325,7 +358,7 @@ print("preserved")
         print("active, polling, six workers healthy, panel healthy", flush=True)
     except BaseException:
         print("restoring previous application", flush=True)
-        undo(ref)
+        undo(ref, automatic=True)
         raise
     (kept / "active").touch(mode=0o600)
 
@@ -333,13 +366,16 @@ print("preserved")
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision")
-    parser.add_argument("action", choices=("activate", "rollback"))
+    parser.add_argument("action", choices=("activate", "rollback", "check-rollback"))
     args = parser.parse_args()
     require(os.getuid() == 0, "root required")
     os.umask(0o077)
     with Path("/run/lock/projectvpn-cutover.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        (activate if args.action == "activate" else undo)(args.revision)
+        if args.action == "activate":
+            activate(args.revision)
+        else:
+            undo(args.revision, check_only=args.action == "check-rollback")
 
 
 if __name__ == "__main__":

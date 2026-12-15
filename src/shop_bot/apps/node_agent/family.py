@@ -98,6 +98,18 @@ def send(report):
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=8",
+        # Keep the existing restricted session across samples. The private state
+        # directory belongs only to this sender and survives service restarts.
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        "ControlPath=" + str(ROOT / "feed.socket"),
+        "-o",
+        "ControlPersist=120",
+        "-o",
+        "ServerAliveInterval=10",
+        "-o",
+        "ServerAliveCountMax=2",
         "-o",
         "IdentitiesOnly=yes",
         "-o",

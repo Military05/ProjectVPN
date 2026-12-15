@@ -1177,3 +1177,44 @@ capacity_sales = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
     CheckConstraint("pool_id >= 0", name="pool"),
 )
+
+
+capacity_notices = Table(
+    "capacity_notices", metadata,
+    Column("notice_id", BigInteger, Identity(always=True), primary_key=True),
+    Column("request_key", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("user_id", BigInteger, ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False),
+    Column("tariff_id", BigInteger, ForeignKey("tariffs.tariff_id", ondelete="RESTRICT"), nullable=False),
+    Column("server_id", BigInteger, ForeignKey("servers.server_id", ondelete="RESTRICT")),
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT")),
+    Column("status", Text, nullable=False, server_default=text("'waiting'")),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("check_after", DateTime(timezone=True), nullable=False),
+    Column("claimed_at", DateTime(timezone=True)),
+    Column("sent_at", DateTime(timezone=True)),
+    CheckConstraint("kind IN ('seat','delay','plan')", name="kind"),
+    CheckConstraint("(kind='seat') = (payment_order_id IS NULL)", name="order_kind"),
+    CheckConstraint("status IN ('waiting','sending','sent','uncertain','suppressed')", name="status"),
+)
+Index("uq_capacity_notice_request", capacity_notices.c.request_key, unique=True,
+      postgresql_where=text("kind<>'seat' OR status IN ('waiting','sending')"))
+Index("ix_capacity_notice_dispatch", capacity_notices.c.check_after, capacity_notices.c.notice_id,
+      postgresql_where=text("status='waiting'"))
+
+capacity_compensations = Table(
+    "capacity_compensations", metadata,
+    Column("incident_id", UUID(as_uuid=True), primary_key=True),
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT"), nullable=False),
+    Column("subscription_period_id", BigInteger, ForeignKey("subscription_periods.subscription_period_id", ondelete="RESTRICT"), nullable=False),
+    Column("lost_from", DateTime(timezone=True), nullable=False),
+    Column("lost_until", DateTime(timezone=True), nullable=False),
+    Column("previous_end", DateTime(timezone=True), nullable=False),
+    Column("extended_until", DateTime(timezone=True), nullable=False),
+    Column("operator", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("lost_from < lost_until AND lost_until <= previous_end AND lost_until <= created_at", name="window"),
+    CheckConstraint("extended_until-previous_end=lost_until-lost_from", name="duration"),
+)
+Index("ix_capacity_compensations_period", capacity_compensations.c.subscription_period_id)

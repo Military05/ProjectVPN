@@ -60,7 +60,15 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
             lines.append("Оплаченный период завершён.")
         else:
             lines.append("Готовим доступ. Обновите статус через минуту.")
-        rows.append([_callback_button("Мой VPN", "ui2:v")])
+        if order.offer_choice:
+            if order.wait_confirmed:
+                lines.append("Сохранили ваше место в очереди. Запросить возврат можно до выдачи.")
+            else:
+                lines.append("Можно остаться в очереди или остановить выдачу и запросить возврат.")
+                rows.append([_callback_button("Продолжить ожидание", f"ui2:dc:{order.payment_order_id}:wait")])
+            rows.append([_callback_button("Запросить возврат", f"ui2:dc:{order.payment_order_id}:ask")])
+        if order.issuance == "ready":
+            rows.append([_callback_button("Мой VPN", "ui2:v")])
     elif order.state == "cancelled":
         lines.append("Отмена подтверждена. Можно оформить новый заказ.")
         rows.append([_callback_button("Создать новый заказ", "ui2:t")])
@@ -78,7 +86,7 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
         lines.append(f"Последняя проверка · {_time(order.last_checked_at)}")
     if order.requested_at and (not order.last_checked_at or order.requested_at > order.last_checked_at):
         lines.append(f"Запрос принят · {_time(order.requested_at)}")
-    if order.state in {"pending", "checking", "unavailable"} or order.issuance == "preparing":
+    if order.state in {"pending", "checking", "unavailable"} or order.issuance in {"preparing", "paid_waiting", "refund_requested"}:
         rows.append([_callback_button("Обновить статус", f"ui2:check:{order.payment_order_id}")])
     if order.state in {"disputed", "unavailable", "refunded"} or order.refunded_minor or order.issuance == "preparing":
         contact = f"@{order.support_username}" if order.support_username else "в поддержку"

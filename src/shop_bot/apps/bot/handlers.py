@@ -206,6 +206,8 @@ class TelegramBotController:
         router.callback_query.register(self.retry_context_callback, F.data.startswith("ui2:retry:"))
         router.callback_query.register(self.select_tariff_callback, F.data.startswith("ui2:o:"))
         router.callback_query.register(self.location_callback, F.data.startswith("ui2:loc:"))
+        router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:watch:"))
+        router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:dc:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
@@ -365,8 +367,50 @@ class TelegramBotController:
             message = "Это место уже заняли. Счёт не выставлен. Выберите другую локацию."
         if not buttons:
             message = "Сейчас нет свободных мест. Счёт не выставлен."
+        if (not buttons or lost) and offer.get("notifications"):
+            buttons.append([InlineKeyboardButton(
+                text="Сообщить о свободном месте", callback_data=f"ui2:watch:{tariff_id}",
+            )])
         buttons.append([InlineKeyboardButton(text="К тарифам", callback_data="ui2:t")])
         await self._presenter.replace_message(target, message, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+    async def capacity_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        parts = (callback.data or "").split(":")
+        watch = len(parts) == 3 and parts[1] == "watch"
+        if (not watch and (len(parts) != 4 or parts[1] != "dc" or parts[3] not in ("wait", "ask", "refund"))
+                or not parts[2].isascii() or not parts[2].isdecimal() or not 0 < int(parts[2]) < 2**63):
+            return await self._render_stale_callback(callback)
+        number = int(parts[2])
+        target = await self._presenter.render_callback(
+            callback, "Уточняю статус…", preserve_source=_is_artifact_source(callback),
+        )
+        if target is None:
+            return
+        rows = []
+        try:
+            if watch:
+                await self._backend.notify_seat(callback.from_user.id, number)
+                message = "Напишем один раз, когда появится место. Для брони нужно будет выбрать локацию."
+                rows.append([InlineKeyboardButton(text="К тарифам", callback_data="ui2:t")])
+            else:
+                if parts[3] == "ask":
+                    message = f"Остановить выдачу по заказу №{number} и передать заявку на возврат сотруднику?"
+                    rows.append([InlineKeyboardButton(
+                        text="Да, запросить возврат", callback_data=f"ui2:dc:{number}:refund",
+                    )])
+                else:
+                    await self._backend.delivery_choice(callback.from_user.id, number, parts[3])
+                    message = ("Остаётесь в очереди. Срок начнётся после выдачи доступа."
+                               if parts[3] == "wait" else "Выдача остановлена. Запрос на возврат передан сотруднику.")
+                rows.append([InlineKeyboardButton(text="Посмотреть заказ", callback_data=f"ui2:check:{number}")])
+        except (httpx.HTTPError, ValueError):
+            message = "Статус мог измениться. Проверьте заказ или обновите список тарифов."
+            rows = [[InlineKeyboardButton(text="История заказов", callback_data="ui2:orders"),
+                     InlineKeyboardButton(text="Тарифы", callback_data="ui2:t")]]
+        rows.append([InlineKeyboardButton(text="Главное меню", callback_data="ui2:h")])
+        await self._presenter.replace_message(target, message, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
     async def location_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):

@@ -114,6 +114,7 @@ async def cancel_delivery(uow: UnitOfWork, order: PaymentOrder, now: datetime) -
         raise RuntimeError("Delivery changed while processing refund")
     await uow.capacity.release(oid, now=now)
     await uow.capacity.amend(oid, now=now, status="cancelled")
+    await uow.finance.resolve(f"delivery_refund:{oid}", now=now, reason="full_refund")
     if work["status"] == "ready":
         return False, None
     await uow.finance.resolve(f"delivery:{oid}", now=now, reason="full_refund")

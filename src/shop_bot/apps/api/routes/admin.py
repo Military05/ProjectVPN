@@ -11,11 +11,30 @@ from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_admin_token
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
-    PaymentCaseAction, RecordRefundRequest, RefundLookupRequest,
+    PaymentCaseAction, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
 )
 from shop_bot.schemas.bot import TariffResponse
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_token)])
+
+
+@router.get("/capacity")
+async def capacity_overview(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    return await container.applications.capacity_control.overview()
+
+
+@router.post("/capacity/{pool_id}/sales")
+async def capacity_sales(
+    pool_id: int, payload: CapacitySales, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.capacity_control.set_sales(pool_id, **payload.model_dump())
+
+
+@router.post("/capacity/compensations")
+async def capacity_compensation(
+    payload: CapacityCompensation, container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.capacity_control.compensate(**payload.model_dump())
 
 
 @router.get("/tariffs", response_model=list[TariffResponse])

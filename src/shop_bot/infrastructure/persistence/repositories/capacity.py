@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -11,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     access_fulfillments as work, capacity_reservations as holds, capacity_sales as sales,
-    nodes, payment_orders as orders, server_endpoints as endpoints,
+    capacity_notices as notices, capacity_compensations as compensation, user_contacts,
+    nodes, payment_orders as orders, server_endpoints as endpoints, subscription_periods as periods,
 )
 
 Row = Mapping[str, Any]
@@ -36,7 +38,7 @@ WITH occupied AS (
 )
 SELECT e.*, s.server_name, s.host, coalesce(e.node_id, 0) AS pool_id,
        (e.is_enabled AND s.is_enabled AND coalesce(n.is_enabled,e.node_id IS NULL)) AS enabled,
-       h.health_status, h.last_checked_at, h.active_clients, h.max_clients, n.selection_weight,
+       n.display_name AS node_name, h.health_status, h.last_checked_at, h.active_clients, h.max_clients, n.selection_weight,
        coalesce(c.assigned,0) AS assigned, coalesce(r.held,0) AS held,
        coalesce(w.waiting,0) AS waiting, w.oldest,
        coalesce(g.enabled,true) AS sales_enabled, g.blocked_at, g.available_since, g.reason
@@ -170,3 +172,88 @@ class CapacityRepository:
             SELECT EXISTS (SELECT 1 FROM capacity_reservations WHERE status='held' AND expires_at>:now)
                 OR EXISTS (SELECT 1 FROM access_fulfillments WHERE status IN ('paid_waiting','issuing'))
         """), {"now": now}))
+
+    async def location_counts(self, now: datetime) -> list[Row]:
+        result = await self.connection.execute(text("""
+            SELECT e.server_id, coalesce(e.node_id,0) AS pool_id, count(*) FILTER(WHERE kind='held') AS held,
+                   count(*) FILTER(WHERE kind='waiting') AS waiting, min(paid_at) AS oldest
+              FROM (
+                    SELECT server_endpoint_id, 'held' AS kind, NULL::timestamptz AS paid_at
+                      FROM capacity_reservations WHERE status='held' AND expires_at>:now
+                    UNION ALL
+                    SELECT server_endpoint_id, 'waiting', paid_at FROM access_fulfillments
+                     WHERE status IN ('paid_waiting','issuing','refund_requested')
+              ) claims JOIN server_endpoints e USING (server_endpoint_id)
+             GROUP BY 1,2
+        """), {"now": now})
+        return list(result.mappings().all())
+
+    async def deliveries(self, *, due: datetime | None = None, limit: int = 100) -> list[Row]:
+        query = select(work, orders.c.user_id, orders.c.tariff_id, orders.c.provider).join(
+            orders, orders.c.payment_order_id == work.c.payment_order_id,
+        ).where(work.c.status.in_(("paid_waiting", "issuing", "refund_requested")), orders.c.status == "paid")
+        if due is not None:
+            query = query.where(
+                work.c.status != "refund_requested",
+                ((work.c.alerted_at.is_(None)) & (work.c.paid_at <= due - timedelta(minutes=5)))
+                | ((work.c.offered_at.is_(None)) & (work.c.paid_at <= due - timedelta(minutes=30))),
+            ).with_for_update(of=work, skip_locked=True)
+        result = await self.connection.execute(query.order_by(work.c.paid_at, work.c.payment_order_id).limit(limit))
+        return list(result.mappings().all())
+
+    async def notice(self, *, key: str, now: datetime, **values: Any) -> None:
+        await self.connection.execute(
+            insert(notices).values(request_key=key, created_at=now, check_after=now, **values).on_conflict_do_nothing()
+        )
+
+    async def next_notice(self, now: datetime) -> Row | None:
+        await self.connection.execute(update(notices).where(
+            notices.c.status == "sending", notices.c.claimed_at <= now - timedelta(minutes=10),
+        ).values(status="uncertain"))
+        contact = select(user_contacts.c.contact_value).where(
+            user_contacts.c.user_id == notices.c.user_id, user_contacts.c.contact_type == "telegram_id",
+        ).order_by(user_contacts.c.user_contact_id).limit(1).scalar_subquery()
+        result = await self.connection.execute(
+            select(notices, contact.label("telegram_id")).where(
+                notices.c.status == "waiting", notices.c.check_after <= now,
+            ).order_by(notices.c.kind != "delay", notices.c.check_after, notices.c.notice_id)
+            .limit(1).with_for_update(of=notices, skip_locked=True)
+        )
+        return result.mappings().one_or_none()
+
+    async def amend_notice(self, notice_id: int, **values: Any) -> None:
+        await self.connection.execute(update(notices).where(notices.c.notice_id == notice_id).values(**values))
+
+    async def incident(self, incident_id: UUID) -> Row | None:
+        return (await self.connection.execute(select(compensation).where(
+            compensation.c.incident_id == incident_id,
+        ))).mappings().one_or_none()
+
+    async def loss_evidence(self, subscription_id: int, period_id: int, start: datetime, end: datetime) -> Row:
+        # Only a first activation on a subscription with unambiguous delivery history is admissible.
+        result = await self.connection.execute(text("""
+            SELECT least(min(a.created_at),
+                         (SELECT min(completed_at) FROM node_tasks WHERE subscription_id=:sid
+                            AND operation='provision_client' AND status='succeeded'),
+                         (SELECT min(completed_at) FROM panel_provision_tasks WHERE subscription_id=:sid
+                            AND status='succeeded')) AS first_activation,
+                   count(DISTINCT v.vpn_configuration_id) AS profiles,
+                   EXISTS (SELECT 1 FROM capacity_compensations
+                            WHERE subscription_period_id=:pid AND lost_from<:until AND lost_until>:since) AS duplicate,
+                   EXISTS (SELECT 1 FROM subscription_periods p JOIN subscriptions s USING (subscription_id)
+                            WHERE s.user_id=(SELECT user_id FROM subscriptions WHERE subscription_id=:sid)
+                              AND p.subscription_period_id<>:pid AND p.is_paid AND p.expires_at>:since) AS other_period
+              FROM vpn_configurations v LEFT JOIN audit_events a
+                ON a.aggregate_type='vpn_configuration' AND a.aggregate_id=v.vpn_configuration_id
+               AND a.event_name='vpn_configuration_activated'
+             WHERE v.subscription_id=:sid
+        """), {"sid": subscription_id, "pid": period_id, "since": start, "until": end})
+        return result.mappings().one()
+
+    async def compensate(self, *, incident_id: UUID, period_id: int, extended_until: datetime, **values: Any) -> None:
+        await self.connection.execute(insert(compensation).values(
+            incident_id=incident_id, subscription_period_id=period_id, extended_until=extended_until, **values,
+        ))
+        await self.connection.execute(update(periods).where(
+            periods.c.subscription_period_id == period_id,
+        ).values(expires_at=extended_until))

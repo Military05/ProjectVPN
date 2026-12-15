@@ -56,6 +56,18 @@ class BackendApiClient:
         response.raise_for_status()
         return response.json()
 
+    async def notify_seat(self, telegram_id: int, tariff_id: int) -> None:
+        response = await self._client.post(
+            "/bot/capacity/notify", json={"telegram_id": telegram_id, "tariff_id": tariff_id},
+        )
+        response.raise_for_status()
+
+    async def delivery_choice(self, telegram_id: int, order_id: int, choice: str) -> None:
+        response = await self._client.post(
+            f"/bot/orders/{order_id}/delivery", json={"telegram_id": telegram_id, "choice": choice},
+        )
+        response.raise_for_status()
+
     async def create_order(
         self,
         *,

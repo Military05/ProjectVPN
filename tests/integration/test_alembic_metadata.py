@@ -26,6 +26,8 @@ def test_required_tables_exist_in_metadata() -> None:
         "capacity_reservations",
         "access_fulfillments",
         "capacity_sales",
+        "capacity_notices",
+        "capacity_compensations",
         "payment_reports",
         "payment_case_actions",
         "payment_duty_alerts",

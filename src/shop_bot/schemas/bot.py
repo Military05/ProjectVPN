@@ -86,6 +86,17 @@ class BotDashboardResponse(BaseModel):
     next_starts_at: datetime | None = None
 
 
+class BotDeliveryChoice(BaseModel):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    choice: Literal["wait", "refund"]
+
+
+class BotSeatNotice(BaseModel):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    tariff_id: int = Field(gt=0, lt=2**63)
+    server_id: int | None = Field(default=None, gt=0, lt=2**63)
+
+
 class BotCheckOrderRequest(BaseModel):
     telegram_id: int = Field(gt=0, lt=2**63)
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")

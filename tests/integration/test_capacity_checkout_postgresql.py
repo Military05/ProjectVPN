@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from shop_bot.bootstrap import container as bootstrap
 from shop_bot.core.config import Settings
-from shop_bot.core.exceptions import CapacityUnavailable
+from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError
 from shop_bot.infrastructure.panel.adapter import StubPanelAdapter
 from shop_bot.infrastructure.payments.dummy import DummyPaymentAdapter
 from shop_bot.infrastructure.persistence.sqlalchemy.uow import SqlAlchemyUnitOfWork
@@ -88,7 +88,10 @@ async def test_late_payment_keeps_all_thirty_days_and_renewal_uses_no_second_slo
     async with store.uow() as uow:
         await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
     original = await store.buy()
-    store.clock.advance(minutes=16)
+    store.clock.advance(minutes=15)
+    await store.apps.capacity_control.run_due()
+    store.clock.advance(minutes=1)
+    await store.apps.capacity_control.run_due()
     winner = await store.buy(102)
     paid = await store.event(original)
     sid = paid["subscription_id"]
@@ -130,6 +133,22 @@ async def test_full_refund_while_profile_is_queued_never_creates_a_client(store)
     paid = await store.event(checkout)
     queued = await store.apps.provision_vpn.execute(subscription_id=paid["subscription_id"])
     assert await store.scalar("SELECT status FROM capacity_reservations") == "consumed"
+    control = store.apps.capacity_control
+    control.notifications = True
+    await control.subscribe(telegram_id=102, tariff_id=1, server_id=1)
+    store.clock.advance(minutes=5)
+    await control.run_due()
+    assert await store.scalar("SELECT count(*) FROM payment_duty_alerts") == 1
+    store.clock.advance(minutes=25)
+    await control.run_due()
+    sender = AsyncMock()
+    await control.send_notices(sender)
+    sender.assert_awaited_once_with(101, "delay", checkout["payment_order_id"])
+    with pytest.raises(NotFoundError):
+        await control.choose(telegram_id=102, order_id=checkout["payment_order_id"], choice="refund")
+    await control.choose(telegram_id=101, order_id=checkout["payment_order_id"], choice="refund")
+    assert await store.scalar("SELECT status FROM access_fulfillments") == "refund_requested"
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 0
     await store.event(checkout, refund=True)
     dispatch = store.apps.dispatch_panel_provision_task
     assert (await dispatch.execute(panel_task_id=queued["panel_task_id"]))["status"] == "cancelled"
@@ -165,3 +184,26 @@ async def test_unreachable_before_first_attempt_returns_to_queue_without_double_
     gateway.provision_client.assert_awaited_once()
     assert await store.scalar("SELECT starts_at FROM subscription_periods") == store.clock()
     assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1
+
+
+async def test_legacy_loss_cannot_be_credited_twice_or_past_first_activation(store):
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+    store.apps.create_payment.capacity = None
+    checkout = await store.buy()
+    paid = await store.event(checkout)
+    start = store.clock()
+    store.clock.advance(hours=2)
+    queued = await store.apps.provision_vpn.execute(subscription_id=paid["subscription_id"])
+    await store.apps.dispatch_panel_provision_task.execute(panel_task_id=queued["panel_task_id"])
+    loss = dict(incident_id=uuid4(), payment_order_id=checkout["payment_order_id"], lost_from=start,
+                lost_until=store.clock(), operator="fixture", reason="verified delay")
+    service = store.apps.capacity_control
+    await service.compensate(**loss)
+    assert (await service.compensate(**loss))["duplicate"]
+    with pytest.raises(ConflictError):
+        await service.compensate(**{**loss, "incident_id": uuid4()})
+    store.clock.advance(minutes=2)
+    with pytest.raises(ConflictError):
+        await service.compensate(**{**loss, "incident_id": uuid4(), "lost_from": loss["lost_until"], "lost_until": store.clock()})
+    assert await store.scalar("SELECT expires_at-starts_at = interval '30 days 2 hours' FROM subscription_periods")

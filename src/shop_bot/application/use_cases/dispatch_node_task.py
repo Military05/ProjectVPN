@@ -415,7 +415,7 @@ class DispatchNodeTask:
             configuration.activate(task.remote_client_ref)
             await uow.vpn.save_entity(configuration)
             await uow.audit.append(
-                event_name=AuditEventName.VPN_CONFIGURATION_ACTIVATED,
+                event_name=AuditEventName.VPN_CONFIGURATION_ACTIVATED, created_at=completed_at,
                 aggregate_type=AuditAggregateType.VPN_CONFIGURATION,
                 aggregate_id=task.vpn_configuration_id,
                 payload={

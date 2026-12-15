@@ -33,6 +33,7 @@
     ["payments", "/admin/payment-orders"],
     ["finance", "/admin/payment-cases"],
     ["reports", "/admin/payment-reports"],
+    ["capacity", "/admin/capacity"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
     ["live", "/health/live", { public: true }],
@@ -44,6 +45,7 @@
     { key: "clients", label: "Клиенты", icon: "👥", title: "Клиенты", kicker: "Пользователи" },
     { key: "servers", label: "Серверы", icon: "▦", title: "Серверы", kicker: "Инфраструктура" },
     { key: "nodes", label: "Узлы", icon: "◆", title: "Узлы", kicker: "Multinode" },
+    { key: "capacity", label: "Места", icon: "◫", title: "Места и выдача", kicker: "Продажи" },
     { key: "plans", label: "Тарифы", icon: "₽", title: "Тарифы", kicker: "Продажи" },
     { key: "payments", label: "Платежи", icon: "↗", title: "Платежи", kicker: "Финансы" },
     { key: "finance", label: "Сверка", icon: "≋", title: "Сверка платежей", kicker: "Финансы" },
@@ -76,6 +78,7 @@
     plans: renderPlans,
     payments: renderPayments,
     finance: renderFinance,
+    capacity: renderCapacity,
     subscriptions: renderSubscriptions,
     vpn: renderVpn,
     tasks: renderTasks,
@@ -383,6 +386,8 @@
       }),
       markPaid: () => markPaymentPaid(Number(id)),
       financeDetail: () => openFinanceCase(Number(id)),
+      capacitySales: () => openCapacityAction(Number(id)),
+      compensate: () => openCapacityAction(null),
       recordRefund: () => openRefundForm(Number(id)),
       provision: () => provisionSubscription(Number(id)),
       checkExpiry: () => openExpiryDialog(Number(id), "check"),
@@ -889,6 +894,9 @@
 
   function financeLabel(value) {
     const labels = {
+      delivery_delay: "Задержка выдачи", delivery_refund: "Клиент запросил возврат",
+      delivery_conflict: "Изменились условия выдачи", plan_review: "Требуется подтверждение перехода",
+      access_ready: "Доступ выдан", refund_requested: "Возврат запрошен", full_refund: "Полный возврат",
       assigned_for_review: "Разбор обращения", repeat_provider_check: "Повторная сверка",
       statement_unavailable: "Не получена выписка", statement_received: "Выписка получена",
       payment_verified: "Оплата проверена", refund_verified: "Возврат подтверждён", wrong_operation: "Чужая операция",
@@ -931,6 +939,112 @@
     }).join("");
     return `<details class="card finance-report-card"><summary>${dates} UTC · ${report.statement_checked ? "С выпиской ЮKassa" : "По полученным событиям"} · Отклонений — ${Number(report.findings)}</summary>
       ${entries || "<p class='muted'>Поступлений и возвратов за сутки нет.</p>"}</details>`;
+  }
+
+  function renderCapacity() {
+    const snapshot = state.data.capacity;
+    if (state.errors.capacity || !snapshot?.pools) {
+      return alertBox("warning", "Не удалось получить сведения о местах", "Обновите данные перед изменением продаж.");
+    }
+    const names = {
+      open: "Открыто", full: "Мест нет", maintenance: "Технические работы", stale: "Данные устарели",
+      offline: "Узел недоступен", unverified: "Нет данных о квоте", stabilizing: "Контрольный интервал",
+      queue: "Сначала очередь", paid_waiting: "Ожидает места", issuing: "Выдаётся", refund_requested: "Запрошен возврат",
+    };
+    const total = (column) => snapshot.pools.reduce((sum, item) => sum + Number(item[column] || 0), 0);
+    const age = (seconds) => seconds == null ? "—" : (seconds < 60 ? "меньше минуты"
+      : seconds < 3600 ? `${Math.floor(seconds / 60)} мин` : `${Math.floor(seconds / 3600)} ч ${Math.floor(seconds / 60) % 60} мин`);
+    const common = [
+      { label: "Продажи", render: (row) => titleCell(names[row.state] || "Нет данных", row.reason || "") },
+      { label: "Свободно", render: (row) => Number(row.free) },
+      { label: "Брони", render: (row) => Number(row.held) },
+      { label: "Оплатили и ждут", render: (row) => titleCell(row.waiting, row.oldest == null ? "" : `Дольше всех · ${age(row.oldest)}`) },
+    ];
+    return `<div class="stack-lg">
+      ${!snapshot.enabled ? alertBox("warning", "Контроль мест выключен", "Отображается расчёт доступности. Пауза продаж станет доступна после включения бронирования.") : ""}
+      <section class="grid-3">
+        ${statCard("Свободно на узлах", total("free"), "Без повторного счёта общих адресов")}
+        ${statCard("Забронировано", total("held"), "Только действующие брони")}
+        ${statCard("Ожидают выдачи", total("waiting"), snapshot.orders.length ? `Старейший заказ · ${age(snapshot.orders[0].age)}` : "Очередь пуста")}
+      </section>
+      <section class="stack-sm">
+        <h2 class="card-title">Узлы</h2>
+        <p class="muted">Пауза закрывает новые продажи. Продления и оплаченные заказы продолжают обрабатываться.</p>
+        ${renderTable({ route: "capacity", rows: snapshot.pools,
+          empty: emptyState("Нет узлов", "Добавьте адрес сервера."), columns: [
+            { label: "Узел", render: (row) => titleCell(row.name, row.checked_at ? formatTermDate(row.checked_at) : "Нет проверки") },
+            { label: "Занято / всего", render: (row) => `${Number(row.occupied)} / ${row.capacity == null ? "—" : Number(row.capacity)}` },
+            ...common,
+            { label: "", render: (row) => `<button type="button" class="btn btn-secondary btn-sm" data-action="capacitySales" data-id="${Number(row.pool_id)}" ${snapshot.enabled ? "" : "disabled"}>${row.enabled ? "Приостановить" : "Возобновить"}</button>` },
+          ] })}
+      </section>
+      <section class="stack-sm">
+        <h2 class="card-title">Локации</h2>
+        <p class="muted">У локаций одного узла общие свободные места. Суммарная ёмкость показана выше.</p>
+        ${renderTable({ route: "locationSeats", rows: snapshot.locations, empty: emptyState("Локаций пока нет", ""), columns: [
+          { label: "Локация", render: (row) => titleCell(row.name, row.pool) }, ...common,
+        ] })}
+      </section>
+      <section class="stack-sm">
+        <h2 class="card-title">Оплаченные заказы</h2>
+        <p class="muted">Первые 100 заказов по времени оплаты. После 5 минут задержки случай попадёт к дежурному в раздел «Сверка». Через 30 минут клиенту доступен выбор.</p>
+        ${renderTable({ route: "deliveryQueue", rows: snapshot.orders, empty: emptyState("Нет ожидающих заказов", "Все оплаченные заказы обработаны.", "✓"), columns: [
+          { label: "Заказ", render: (row) => titleCell(`№${row.id}`, row.server_id ? `Локация №${row.server_id}` : "Любая локация") },
+          { label: "Время ожидания", render: (row) => age(row.age) },
+          { label: "Выдача", render: (row) => titleCell(names[row.status], row.alerted ? "Дежурный уведомлён" : "") },
+          { label: "Выбор клиента", render: (row) => row.choice === "refund" ? "Возврат" : row.choice === "wait" ? "Ожидание" : row.offered ? "Выбор предложен" : "—" },
+          { label: "", render: (row) => row.choice === "refund" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="recordRefund" data-id="${Number(row.id)}">Зарегистрировать возврат</button>` : "" },
+        ] })}
+        <div><button type="button" class="btn btn-secondary" data-action="compensate">Компенсация по старому заказу</button></div>
+      </section>
+    </div>`;
+  }
+
+  function openCapacityAction(poolId) {
+    const incident = poolId === null;
+    const pool = state.data.capacity.pools.find((row) => row.pool_id === poolId);
+    if (!incident && !pool) return;
+    const enable = !pool?.enabled;
+    const title = incident ? "Компенсация за задержку выдачи" : enable ? "Возобновить продажи" : "Приостановить продажи";
+    const subtitle = incident ? "Только для старой покупки с действующим сроком. Введите местное время до подтверждённой выдачи."
+      : `${pool.name} · ${enable ? `После свежей проверки и контрольного интервала ${state.data.capacity.reopen_seconds} с` : "Текущие клиенты сохранят доступ"}`;
+    openDialog({
+      title, subtitle,
+      body: `<form id="capacity-action" class="stack">
+        ${operatorField()}
+        ${incident ? field("payment_order_id", "Номер заказа", "number", { required: true, min: 1, step: 1 })
+          + field("incident_id", "ID инцидента (UUID)", "text", { required: true, value: financeRequestId() })
+          + field("lost_from", "Начало подтверждённой задержки", "datetime-local", { required: true, step: 1 })
+          + field("lost_until", "Конец задержки", "datetime-local", { required: true, step: 1 }) : ""}
+        ${field("reason", "Основание", "text", { required: true, maxlength: "500" })}
+      </form>`,
+      footer: `<button class="btn btn-ghost" type="button" data-dialog-close>Отмена</button>
+        <button class="btn btn-primary" type="submit" form="capacity-action">${incident ? "Проверить и продлить" : title}</button>`,
+      onMount: (root) => {
+        const form = $("#capacity-action", root);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const body = getFormPayload(form);
+          const errors = {};
+          if (body.reason.length < 3) errors.reason = "Укажите основание.";
+          if (incident) {
+            body.payment_order_id = Number(body.payment_order_id);
+            const start = new Date(body.lost_from), end = new Date(body.lost_until);
+            if (!(start < end && end <= new Date())) errors.lost_until = "Укажите уже завершившийся интервал.";
+            if (!Number.isSafeInteger(body.payment_order_id) || body.payment_order_id < 1) errors.payment_order_id = "Введите номер заказа.";
+            if (!errors.lost_until) { body.lost_from = start.toISOString(); body.lost_until = end.toISOString(); }
+          } else body.enabled = enable;
+          if (showFormErrors(form, errors)) return;
+          const path = incident ? "/admin/capacity/compensations" : `/admin/capacity/${poolId}/sales`;
+          await submitDialogForm(form, async () => {
+            const result = await apiRequest(path, { method: "POST", body: JSON.stringify(body) });
+            state.financeOperator = body.operator;
+            await refreshAfterMutation(result.duplicate ? "Уже учтено" : "Изменение сохранено",
+              incident ? `Доступ до ${formatTermDate(result.extended_until)}` : subtitle);
+          });
+        });
+      },
+    });
   }
 
   function renderFinance() {

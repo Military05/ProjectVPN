@@ -168,7 +168,7 @@ class DispatchPanelProvisionTask:
                 task.complete(now=now)
                 await uow.vpn.save_panel_task_entity(task)
                 await uow.audit.append(
-                    event_name=AuditEventName.VPN_CONFIGURATION_ACTIVATED,
+                    event_name=AuditEventName.VPN_CONFIGURATION_ACTIVATED, created_at=now,
                     aggregate_type=AuditAggregateType.VPN_CONFIGURATION,
                     aggregate_id=task.vpn_configuration_id,
                     payload={

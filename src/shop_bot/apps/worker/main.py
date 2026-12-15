@@ -195,7 +195,14 @@ async def publish_outbox_job(ctx: dict) -> dict:
 
 
 async def capacity_job(ctx: dict) -> dict:
-    return await ctx["container"].applications.capacity.run_due()
+    container = ctx["container"]
+    control = container.applications.capacity_control
+    counts = await control.run_due()
+    if control.notifications:
+        from shop_bot.apps.worker.capacity_notices import send_capacity_notices
+
+        counts.update(await send_capacity_notices(control, container.settings.bot_token))
+    return counts
 
 
 async def _wake_waiting(ctx: dict) -> None:

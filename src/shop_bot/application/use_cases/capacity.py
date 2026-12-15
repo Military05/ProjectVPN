@@ -105,6 +105,9 @@ class Capacity:
             endpoint_id = row["server_endpoint_id"]
             expires = now + timedelta(minutes=self.policy.hold_minutes)
             await uow.capacity.reserve(order.id, row, now=now, until=expires)
+            candidate, _ = self.policy.evaluate(row, now)
+            if candidate.effective_clients + 1 >= (candidate.max_clients or 0):
+                await uow.capacity.gate(row["pool_id"], now=now, blocked_at=now, available_since=None)
         await uow.capacity.create(
             order.id, purchase_kind=kind, requested_server_id=server_id, server_endpoint_id=endpoint_id,
             updated_at=now,

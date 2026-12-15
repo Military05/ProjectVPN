@@ -8,7 +8,7 @@ from shop_bot.application.commands.register_bot_user import register_bot_user
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_internal_api_key
 from shop_bot.schemas.bot import (
-    BotCheckOrderRequest,
+    BotCheckOrderRequest, BotDeliveryChoice, BotSeatNotice,
     BotOrderStatus,
     BotCreateOrderRequest,
     BotCreateOrderResponse,
@@ -38,7 +38,25 @@ async def capacity_offer(
     tariff_id: int = Path(gt=0), telegram_id: int = Query(gt=0, lt=2**63),
     server_id: int | None = Query(default=None, gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),
 ) -> dict:
-    return await container.applications.capacity.offer(telegram_id=telegram_id, tariff_id=tariff_id, server_id=server_id)
+    offer = await container.applications.capacity.offer(
+        telegram_id=telegram_id, tariff_id=tariff_id, server_id=server_id,
+    )
+    return {**offer, "notifications": container.applications.capacity_control.notifications}
+
+
+@router.post("/capacity/notify")
+async def subscribe_to_seat(
+    payload: BotSeatNotice, container: ServiceContainer = Depends(get_container),
+) -> dict[str, bool]:
+    return await container.applications.capacity_control.subscribe(**payload.model_dump())
+
+
+@router.post("/orders/{payment_order_id}/delivery")
+async def choose_delivery(
+    payload: BotDeliveryChoice, payment_order_id: int = Path(gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, str]:
+    return await container.applications.capacity_control.choose(order_id=payment_order_id, **payload.model_dump())
 
 
 @router.post("/orders", response_model=BotCreateOrderResponse)

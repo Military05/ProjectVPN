@@ -3,10 +3,28 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from shop_bot.domain.errors import DomainValidationError
 from shop_bot.domain.vpn.validation import validate_vless_endpoint
+
+
+class CapacityAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    operator: str = Field(min_length=1, max_length=80)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class CapacitySales(CapacityAction):
+    enabled: bool = Field(strict=True)
+
+
+class CapacityCompensation(CapacityAction):
+    incident_id: UUID
+    payment_order_id: int = Field(gt=0, lt=2**63)
+    lost_from: AwareDatetime
+    lost_until: AwareDatetime
 
 
 class PaymentCaseAction(BaseModel):

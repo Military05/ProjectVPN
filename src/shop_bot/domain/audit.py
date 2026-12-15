@@ -2,6 +2,9 @@ from enum import StrEnum
 
 
 class AuditEventName(StrEnum):
+    CAPACITY_SALES = "capacity_sales"
+    CAPACITY_COMPENSATED = "capacity_compensated"
+    DELIVERY_CHOICE = "delivery_choice"
     SUBSCRIPTION_ACTIVATED = "subscription_activated"
     SUBSCRIPTION_ENDED = "subscription_ended"
     PAYMENT_MANUALLY_SETTLED = "payment_manually_settled"
@@ -24,6 +27,7 @@ class AuditEventName(StrEnum):
 
 
 class AuditAggregateType(StrEnum):
+    CAPACITY_POOL = "capacity_pool"
     SUBSCRIPTION = "subscription"
     PAYMENT_CASE = "payment_case"
     PAYMENT_ORDER = "payment_order"

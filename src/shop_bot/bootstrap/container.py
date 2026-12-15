@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -36,6 +37,7 @@ from shop_bot.application.use_cases.reconcile_payments import ReconcilePayments
 from shop_bot.application.use_cases.reconcile_vpn_expiry import ReconcileVpnExpiry
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, SyncVpnExpiry
 from shop_bot.core.config import Settings, get_settings
+from shop_bot.core.shutdown import close_resource
 from shop_bot.core.time import utcnow
 from shop_bot.domain.services import SubscriptionPolicy, VpnProvisioningService
 from shop_bot.domain.vpn.builder import VlessUriBuilder
@@ -90,16 +92,21 @@ class ServiceContainer:
     queries: ApplicationQueries
     job_queue: JobQueue
     arq_redis: Any | None = None
+    _closed: bool = field(default=False, init=False)
 
     def uow(self) -> SqlAlchemyUnitOfWork:
         """Compatibility factory for integration code outside application services."""
         return SqlAlchemyUnitOfWork(self.engine)
 
     async def close(self) -> None:
-        await self.redis.aclose()
-        if self.arq_redis is not None:
-            await self.arq_redis.close()
-        await self.engine.dispose()
+        if self._closed:
+            return
+        self._closed = True
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(close_resource, "database", self.engine.dispose)
+            cleanup.push_async_callback(close_resource, "redis", self.redis.aclose)
+            if self.arq_redis is not None:
+                cleanup.push_async_callback(close_resource, "arq", self.arq_redis.aclose)
 
 
 def _build_application_services(
@@ -314,33 +321,39 @@ async def build_container(
     setup_sentry(settings)
     setup_tracing(settings, service_name=service_name)
 
-    engine = create_engine(settings)
-    set_engine(engine)
-    redis = create_redis(settings)
+    async with AsyncExitStack() as cleanup:
+        engine = create_engine(settings)
+        cleanup.push_async_callback(close_resource, "database", engine.dispose)
+        redis = create_redis(settings)
+        cleanup.push_async_callback(close_resource, "redis", redis.aclose)
 
-    arq_redis = None
-    if include_arq_pool:
-        arq_redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+        arq_redis = None
+        if include_arq_pool:
+            arq_redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+            cleanup.push_async_callback(close_resource, "arq", arq_redis.aclose)
 
-    payment_registry = PaymentAdapterRegistry(settings)
-    panel_adapter = build_panel_adapter(settings)
-    job_queue = ArqJobQueue(arq_redis, queue_name=settings.worker_queue_name)
-    applications, queries = _build_application_services(
-        settings=settings,
-        engine=engine,
-        payment_registry=payment_registry,
-        panel_adapter=panel_adapter,
-        job_queue=job_queue,
-    )
-    return ServiceContainer(
-        settings=settings,
-        engine=engine,
-        redis=redis,
-        deduplicator=RedisDeduplicator(redis),
-        payment_registry=payment_registry,
-        panel_adapter=panel_adapter,
-        applications=applications,
-        queries=queries,
-        job_queue=job_queue,
-        arq_redis=arq_redis,
-    )
+        payment_registry = PaymentAdapterRegistry(settings)
+        panel_adapter = build_panel_adapter(settings)
+        job_queue = ArqJobQueue(arq_redis, queue_name=settings.worker_queue_name)
+        applications, queries = _build_application_services(
+            settings=settings,
+            engine=engine,
+            payment_registry=payment_registry,
+            panel_adapter=panel_adapter,
+            job_queue=job_queue,
+        )
+        container = ServiceContainer(
+            settings=settings,
+            engine=engine,
+            redis=redis,
+            deduplicator=RedisDeduplicator(redis),
+            payment_registry=payment_registry,
+            panel_adapter=panel_adapter,
+            applications=applications,
+            queries=queries,
+            job_queue=job_queue,
+            arq_redis=arq_redis,
+        )
+        set_engine(engine)
+        cleanup.pop_all()
+        return container

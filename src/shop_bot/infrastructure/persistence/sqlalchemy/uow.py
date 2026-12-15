@@ -50,7 +50,11 @@ class SqlAlchemyUnitOfWork:
 
     async def __aenter__(self) -> "SqlAlchemyUnitOfWork":
         self.connection = await self._engine.connect()
-        self._transaction = await self.connection.begin()
+        try:
+            self._transaction = await self.connection.begin()
+        except BaseException:
+            await self.connection.close()
+            raise
         self.capacity = CapacityRepository(self.connection)
         self.users = UserRepository(self.connection)
         self.subscriptions = SubscriptionRepository(self.connection)

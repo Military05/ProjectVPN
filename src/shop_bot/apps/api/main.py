@@ -22,6 +22,7 @@ from shop_bot.bootstrap.seed_demo import seed_demo_data
 from shop_bot.core.config import Settings, get_settings
 from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError, ValidationError
 from shop_bot.core.observability import instrument_fastapi
+from shop_bot.core.shutdown import DrainRequests
 from shop_bot.core.telemetry import OperationMiddleware, effect
 
 
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await seed_demo_data(settings=settings)
         yield
     finally:
+        app.state.draining = True
         await container.close()
 
 
@@ -52,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
     app.add_middleware(OperationMiddleware)
+    app.add_middleware(DrainRequests)
     instrument_fastapi(app)
 
     app.include_router(health.router)

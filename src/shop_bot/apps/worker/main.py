@@ -48,9 +48,13 @@ LEGACY_PUBLISH_OUTBOX_JOB_NAME = "publish_outbox"
 
 async def startup(ctx: dict) -> None:
     ctx["container"] = await build_container(include_arq_pool=True, service_name="shopbot-worker")
-    await assert_schema_at_head(ctx["container"].engine)
-    ctx["startup_recovery"] = await run_startup_recovery(ctx["container"])
-    metrics.start(ctx)
+    try:
+        await assert_schema_at_head(ctx["container"].engine)
+        ctx["startup_recovery"] = await run_startup_recovery(ctx["container"])
+        metrics.start(ctx)
+    except BaseException:
+        await shutdown(ctx)
+        raise
 
 
 async def run_startup_recovery(
@@ -83,7 +87,9 @@ async def shutdown(ctx: dict) -> None:
     try:
         await metrics.stop(ctx)
     finally:
-        await ctx["container"].close()
+        container = ctx.pop("container", None)
+        if container is not None:
+            await container.close()
 
 
 def _legacy_response(job: JobName, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -328,6 +334,7 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     queue_name = settings.worker_queue_name
     max_jobs = 10
+    job_completion_wait = settings.shutdown_grace_seconds
     cron_jobs = [
         cron(recover_payment_events_job, minute=set(range(60))),
         cron(capacity_job, minute=set(range(60)), second=15, run_at_startup=True),

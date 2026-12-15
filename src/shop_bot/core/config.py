@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     ops_worker_metrics_port: int = Field(default=9108, ge=0, le=65535)
     host: str = "0.0.0.0"
     port: int = 8080
+    shutdown_grace_seconds: int = Field(default=75, ge=10, le=600)
+    container_stop_seconds: int = Field(default=105, ge=30, le=900)
 
     database_url: str = "postgresql+asyncpg://shopbot:shopbot@localhost:5432/shopbot"
     redis_url: str = "redis://localhost:6379/0"
@@ -176,6 +178,12 @@ class Settings(BaseSettings):
         ) + 5:
             raise ValueError("Expiry lease is shorter than the bounded verification cycle")
         self._validate_leases()
+        if self.container_stop_seconds < self.shutdown_grace_seconds + 25:
+            raise ValueError("container_stop_seconds needs 25 seconds after graceful shutdown")
+        if self.is_production and self.shutdown_grace_seconds < max(
+            4 * self.request_timeout_seconds, 4 * self.node_request_timeout_seconds,
+        ) + 5:
+            raise ValueError("shutdown_grace_seconds must cover the longest remote operation")
         self._validate_scheduler_settings()
         self._validate_xui_contracts()
         self._validate_production_guardrails()

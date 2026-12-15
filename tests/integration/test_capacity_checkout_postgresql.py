@@ -369,3 +369,51 @@ async def test_order_trace_survives_agent_handoff_without_customer_data_or_secre
     exposure = json.dumps(rows) + metrics + agent_metrics
     assert secret not in exposure and private not in exposure and order["provider_payment_id"] not in exposure
     assert all(f"{label}=" not in metrics for label in ("order_id", "client_uuid", "user_id", "event_id"))
+
+
+async def test_shutdown_fences_unconfirmed_invoices_and_preserves_a_committed_result(store, monkeypatch):
+    from dataclasses import replace
+
+    import httpx
+
+    from shop_bot.apps.api.main import create_app
+    from shop_bot.application.use_cases.create_payment import CreatePayment
+
+    app = create_app(Settings(_env_file=None))
+    app.state.draining = True
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+        assert (await client.get("/health/ready")).status_code == 503
+        assert (await client.post("/bot/orders", json={})).status_code == 503
+        assert (await client.get("/health/live")).status_code == 200
+    store.adapter.create_payment.assert_not_awaited()
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+    store.apps.capacity.policy = replace(store.apps.capacity.policy, direct_quota=2)
+    original = CreatePayment._finalize_owned_claim
+    for buyer, committed in [(101, False), (102, True)]:
+        reached = asyncio.Event()
+
+        async def hold_finalization(self, **kw):
+            if committed:
+                await original(self, **kw)
+            reached.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(CreatePayment, "_finalize_owned_claim", hold_finalization)
+        key = uuid4().hex
+        task = asyncio.create_task(store.buy(buyer, key))
+        await asyncio.wait_for(reached.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        monkeypatch.setattr(CreatePayment, "_finalize_owned_claim", original)
+        if not committed:
+            assert await store.scalar("SELECT creation_lease_token IS NOT NULL FROM payment_attempts")
+            assert await store.scalar("SELECT count(*) FROM payment_cases WHERE kind='invoice_uncertain'") == 1
+        store.clock.advance(minutes=2)
+        replay = await store.buy(buyer, key)
+        assert bool(replay["provider_payment_id"]) == committed
+    assert store.adapter.create_payment.await_count == 2
+    assert await store.scalar("SELECT count(*) FROM payment_attempts") == 2
+    assert await store.scalar("SELECT count(*) FROM provider_transactions WHERE transaction_type='invoice_created'") == 1
+    assert await store.scalar("SELECT count(*) FROM payment_cases") == 1

@@ -11,6 +11,7 @@ from shop_bot.apps.node_agent.runtime import build_runtime
 from shop_bot.core.config import get_settings
 from shop_bot.core.logging import configure_logging
 from shop_bot.core.telemetry import OperationMiddleware
+from shop_bot.core.shutdown import DrainRequests
 from shop_bot.core.observability import instrument_fastapi, setup_sentry, setup_tracing
 from shop_bot.infrastructure.nodes.auth import InMemoryNonceStore
 from shop_bot.infrastructure.nodes.idempotency import NodeOperationJournal
@@ -29,11 +30,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.node_agent_idempotency_db_path,
         lease_seconds=settings.node_agent_operation_lease_seconds,
     )
-    await journal.initialize()
-    app.state.operation_journal = journal
     try:
+        await journal.initialize()
+        app.state.operation_journal = journal
         yield
     finally:
+        app.state.draining = True
         await journal.close()
 
 
@@ -45,6 +47,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.add_middleware(OperationMiddleware)
+    app.add_middleware(DrainRequests)
     instrument_fastapi(app)
     app.include_router(router)
     return app

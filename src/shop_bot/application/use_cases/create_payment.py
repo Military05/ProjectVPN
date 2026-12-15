@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
@@ -66,6 +68,41 @@ class CreatePayment:
         return self._response(prepared.order, prepared.tariff_name, attempt)
 
     async def send_claim(self, prepared: PreparedPaymentOrder) -> PaymentAttempt:
+        try:
+            return await self._send_owned_claim(prepared)
+        except asyncio.CancelledError:
+            # The remote call may already have succeeded. Its lease and request proof survive cancellation.
+            try:
+                async with asyncio.timeout(3):
+                    await self._record_interruption(prepared)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "invoice_recovery_deferred order=%s error=%s", prepared.order.id, type(exc).__name__,
+                )
+            raise
+
+    async def _record_interruption(self, prepared: PreparedPaymentOrder) -> None:
+        token, order_id, attempt_id = prepared.creation_lease_token, prepared.order.id, prepared.attempt.id
+        if not token or not order_id or not attempt_id:
+            return
+        async with self.uow_factory() as uow:
+            order = await uow.payments.get_order_entity(order_id, for_update=True)
+            attempt = await uow.payments.get_attempt_entity(attempt_id, for_update=True)
+            if (not order or order.status is not PaymentStatus.PENDING or not attempt
+                    or attempt.payment_order_id != order_id or not attempt.owns_creation_claim(token)):
+                return
+            now = self._now()
+            attempt.payload = {**attempt.payload, "creation_interrupted": True}
+            attempt.updated_at = now
+            await uow.payments.save_attempt_entity(attempt)
+            await uow.finance.report(
+                key=f"check:{order_id}", kind="invoice_uncertain", provider=order.provider,
+                now=now, order_id=order_id, attempt_id=attempt_id, details={"reason": "shutdown_in_flight"},
+            )
+            # YooKassa polling was registered atomically with the creation claim.
+            # Other providers need a human decision before issuing another invoice.
+
+    async def _send_owned_claim(self, prepared: PreparedPaymentOrder) -> PaymentAttempt:
         token = prepared.creation_lease_token
         if token is None:
             raise RuntimeError("Owned payment creation claim has no lease token")
@@ -76,7 +113,7 @@ class CreatePayment:
                 order=self._gateway_order(prepared.order),
                 return_url=self.return_url,
             )
-        except BaseException as exc:
+        except Exception as exc:
             try:
                 await self._fail_owned_claim(prepared.attempt.id, token)
             except Exception as cleanup_exc:  # preserve the original provider/application failure
@@ -172,7 +209,8 @@ class CreatePayment:
                     raise ValidationError("Location selection is disabled")
             proof: dict[str, Any] = {}
             if attempt is not None:
-                if order.status != PaymentStatus.PENDING or attempt.creation_claim_is_active(now):
+                if (order.status != PaymentStatus.PENDING or attempt.creation_claim_is_active(now)
+                        or attempt.payload.get("creation_interrupted")):
                     return PreparedPaymentOrder(order, tariff.name, attempt, False)
                 if provider == "yookassa" and not attempt.provider_payment_id:
                     if not self.can_replay(order, attempt, now):

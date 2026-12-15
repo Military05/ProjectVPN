@@ -142,12 +142,19 @@ async def login(data: Login, request: Request, response: Response):
         path="/",
         max_age=LIFETIME,
     )
-    return {"username": username, "csrf": csrf_for(token)}
+    return session_data(cfg, username, csrf_for(token))
+
+
+def session_data(cfg, username, csrf):
+    result = {"username": username, "csrf": csrf}
+    if cfg.may_view_vpn(username):
+        result["vpn"] = True
+    return result
 
 
 @router.get("/session")
-async def session(user: Identity):
-    return {"username": user.username, "csrf": user.csrf}
+async def session(request: Request, user: Identity):
+    return session_data(request.app.state.settings, user.username, user.csrf)
 
 
 @router.post("/logout", status_code=204)

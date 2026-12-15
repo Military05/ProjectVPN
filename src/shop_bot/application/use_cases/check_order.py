@@ -131,10 +131,14 @@ class CheckOrder:
             )
             return {**_public_ticket(updated), "revision": new_id}
 
-    async def for_support(self, order_id: int) -> dict[str, Any]:
+    async def for_support(self, order_id: int, *, telegram_id: int | None = None) -> dict[str, Any]:
         """Read the same customer status without requesting a provider check."""
         async with self.uow_factory() as uow:
             order = await uow.payments.get_order(order_id)
+            if telegram_id is not None:
+                owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+                if not owner or not order or order["user_id"] != owner["user_id"]:
+                    raise NotFoundError("Order not found")
             rows = await uow.checks.for_owner(order["user_id"], order_id=order_id) if order else []
             if not rows:
                 raise NotFoundError("Order not found")
@@ -143,6 +147,8 @@ class CheckOrder:
                 "payment_order_id", "state", "issuance", "created_at", "amount_minor", "currency",
                 "refunded_minor", "starts_at", "last_checked_at", "waiting_since",
             )}
+            if telegram_id is not None:
+                data["operations"] = [dict(r) for r in await uow.payments.confirmed_operations(order_id)]
             if self.pilot:
                 ticket = await uow.audit.support(order_id)
                 data["ticket"] = {**_public_ticket(ticket), "revision": ticket["revision"]}

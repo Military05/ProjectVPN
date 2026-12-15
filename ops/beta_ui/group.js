@@ -100,6 +100,11 @@ function display(data) {
     document.title = "Family · Учебная бета VPN";
     $("workspace").classList.add("family");
     $("bot-name").textContent = "Family";
+    if (/^http:\/\/127\.0\.0\.1:\d{1,5}\/#vpn$/.test(data.panel)) {
+      $("open-panel").hidden = false;
+      $("panel-info").hidden = false;
+      $("open-panel").href = data.panel;
+    }
     document.querySelector(".intro h1").textContent = "Family и VPN";
     document.querySelector(".intro p").textContent =
       "Выберите покупателя и откройте VPN в меню Family. Все оплаты и сообщения остаются на этом Mac.";
@@ -141,7 +146,8 @@ function display(data) {
     last ? labels[last.issuance || last.state] || "Проверка заказа" : "Нет подписки";
   $("term").textContent = active ? "Доступ до " + date(until) + (data.trial ? " · " + clockTime(until) + " на этом Mac" : "") :
     pending ? "Заказ №" + last.payment_order_id + " · " + money(last) :
-    last ? "Выберите заказ, чтобы узнать подробности." : "Начните с кнопки «Выбрать тариф» в боте.";
+    last ? "Выберите заказ, чтобы узнать подробности." :
+    data.family ? "Откройте VPN в меню Family и выберите тариф." : "Начните с кнопки «Выбрать тариф» в боте.";
   if (data.unavailable) {
     $("status").textContent = "VPN временно недоступен";
     $("term").textContent = "Поддержка и остальные разделы Family работают.";

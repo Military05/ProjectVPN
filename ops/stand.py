@@ -324,8 +324,12 @@ def run(args) -> None:
                 print("Группа готова. Можно начинать.", flush=True)
             else:
                 server, address = stack.enter_context(serve(view))
-            atomic(lab.folder / "admin.key", lab.env["ADMIN_API_TOKEN"] + "\n")
-            print(f"Управление  {lab.url}/admin-ui/\nКлюч  {lab.folder / 'admin.key'}")
+            if family_pg:
+                login = json.loads((lab.folder / "family-login.json").read_text())
+                print(f"Панель Family  {group.panel}\nЛогин  {login['username']}\nВременный пароль  {login['password']}")
+            else:
+                atomic(lab.folder / "admin.key", lab.env["ADMIN_API_TOKEN"] + "\n")
+                print(f"Управление  {lab.url}/admin-ui/\nКлюч  {lab.folder / 'admin.key'}")
             print("Ctrl+C остановит стенд и удалит его временные заказы.", flush=True)
             if not startup:
                 open_window(address, args.no_browser)

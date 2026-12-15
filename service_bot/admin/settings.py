@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from vpn_bridge.client import Endpoint
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,6 +15,11 @@ class Settings:
     database_url: str
     origin: str
     timezone: ZoneInfo
+    vpn: Endpoint | None = None
+    vpn_admins: frozenset[str] = frozenset()
+
+    def may_view_vpn(self, username):
+        return bool(self.vpn and self.vpn.admin and username in self.vpn_admins)
 
     def __post_init__(self):
         parts = urlsplit(self.origin)
@@ -42,6 +48,8 @@ class Settings:
 
     @property
     def cookie(self):
+        if self.vpn and not self.secure:
+            return f"family_beta_{urlsplit(self.origin).port}"
         return "__Host-service_admin" if self.secure else "local_service_admin"
 
     @classmethod
@@ -51,4 +59,6 @@ class Settings:
             os.environ["ADMIN_DATABASE_URL"],
             os.environ["ADMIN_ORIGIN"],
             ZoneInfo(os.environ["BILLING_TIMEZONE"]),
+            Endpoint.load(os.environ, admin=True),
+            frozenset(v.strip() for v in os.environ.get("FAMILY_VPN_ADMINS", "").split(",") if v.strip()),
         )

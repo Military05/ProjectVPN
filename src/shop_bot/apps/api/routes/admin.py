@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.apps.api.pagination import set_pagination_headers
@@ -42,6 +42,23 @@ async def pilot_summary(container: ServiceContainer = Depends(get_container)) ->
     settings = container.settings
     participants = settings.beta_telegram_ids if settings.closed_beta_enabled else []
     return await container.applications.admin.pilot_summary(participants)
+
+
+@router.get("/pilot/buyers")
+async def pilot_buyers(container: ServiceContainer = Depends(get_container)) -> list[dict[str, Any]]:
+    """Small closed cohort only. Return no profile, recipient names or payment URLs."""
+    settings = container.settings
+    if not settings.closed_beta_enabled or len(settings.beta_telegram_ids) != 4:
+        raise HTTPException(404, "Group unavailable")
+    buyers = []
+    for uid in settings.beta_telegram_ids:
+        history = await container.applications.check_order.history(telegram_id=uid)
+        buyers.append({
+            "telegram_id": str(uid),
+            "orders": [{key: row[key] for key in ("payment_order_id", "state", "issuance",
+                       "currency", "amount_minor", "refunded_minor", "created_at")} for row in history["orders"]],
+        })
+    return buyers
 
 
 @router.post("/pilot")
@@ -159,7 +176,12 @@ async def respond_to_order(
 @router.get("/payment-orders/{payment_order_id}")
 async def payment_order_summary(
     payment_order_id: int = Path(gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),
+    telegram_id: int | None = Query(default=None, gt=0, lt=2**63),
 ) -> dict[str, Any]:
+    if telegram_id is not None:
+        if not container.settings.closed_beta_enabled or telegram_id not in container.settings.beta_telegram_ids:
+            raise HTTPException(404, "Order not found")
+        return await container.applications.check_order.for_support(payment_order_id, telegram_id=telegram_id)
     return await container.applications.check_order.for_support(payment_order_id)
 
 

@@ -1,4 +1,4 @@
-export type Session = { username: string; csrf: string }
+export type Session = { username: string; csrf: string; vpn?: boolean }
 export type User = {
   id: number
   first_name: string

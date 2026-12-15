@@ -43,6 +43,7 @@ def launch(lab, pg_bin: Path, stack):
         CUSTOMER_MESSAGES_ENABLED="false",
         CAPACITY_NOTIFICATIONS_ENABLED="false",
         FAMILY_VPN_INTERNAL_KEY=lab.env["INTERNAL_API_KEY"],
+        FAMILY_VPN_ADMIN_KEY=lab.env["ADMIN_API_TOKEN"],
     )
     command = ["/usr/bin/sandbox-exec", "-p", POLICY, executable, "-P", "-m", "offline.server"]
     lab.children["family"] = stack.enter_context(
@@ -66,6 +67,8 @@ class FamilyGroup(Group):
 
     async def connect(self):
         wait_for(self.lab.children["family"], (self.lab.folder / "family.sock").is_socket, "family")
+        login = json.loads((self.lab.folder / "family-login.json").read_text())
+        self.panel = login["origin"] + "/#vpn"
         self.session = SimpleNamespace(screens={}, actions={})
         for i, view in enumerate(self.views):
             view.post("register", name_or_nick=f"Участник {i + 1:02}")
@@ -147,4 +150,5 @@ class FamilyGroup(Group):
                 "unavailable": True,
             }
         result["family"] = True
+        result["panel"] = self.panel
         return result

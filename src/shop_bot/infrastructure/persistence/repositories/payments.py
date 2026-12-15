@@ -30,6 +30,18 @@ class PaymentRepository:
     def __init__(self, connection: AsyncConnection) -> None:
         self.connection = connection
 
+    async def confirmed_operations(self, order_id: int) -> list[Mapping[str, Any]]:
+        t = provider_transactions.c
+        query = select(
+            t.provider_transaction_id.label("source_id"), t.transaction_type.label("kind"),
+            t.amount_minor, t.currency, t.created_at,
+        ).where(
+            t.payment_order_id == order_id,
+            ((t.transaction_type == "payment_paid") & (t.transaction_status == "paid"))
+            | ((t.transaction_type == "refund_succeeded") & (t.transaction_status == "succeeded")),
+        ).order_by(t.provider_transaction_id)
+        return list((await self.connection.execute(query)).mappings())
+
     async def get_order_by_idempotency(self, idempotency_key: str) -> Mapping[str, Any] | None:
         result = await self.connection.execute(
             select(payment_orders).where(payment_orders.c.idempotency_key == idempotency_key).limit(1)

@@ -14,6 +14,7 @@ from vpn_bridge import cases, checkout, routes
 from vpn_bridge.client import BUYERS, Endpoint
 
 from .cluster import temporary_cluster
+from .panel import panel
 from .telegram import GROUP, STAFF, TOPICS, Telegram, configuration
 
 
@@ -137,7 +138,7 @@ async def run(pg, endpoint):
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     cfg = configuration(endpoint)
-    async with database(pg.dsn()) as store:
+    async with panel(pg), database(pg.dsn()) as store:
         bot = Telegram(store, cfg)
         await bot.start()
         bridge = Family(bot)

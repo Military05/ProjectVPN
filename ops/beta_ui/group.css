@@ -117,3 +117,12 @@ footer{padding:28px 0;font-size:13px}
 .family #keyboard,.family .choices{gap:6px}
 .family .choices button{padding:10px 8px;line-height:1.28}
 [hidden]{display:none!important}
+
+#open-panel{margin-left:auto;margin-right:12px;font:inherit;font-weight:650;font-size:14px;color:#115f54;text-decoration:none}
+.intro .panel-info{font-size:13px;margin-top:3px;color:#496466}
+#open-panel:hover{text-decoration:underline}
+@media (max-width:620px){
+  header:has(#open-panel:not([hidden])){flex-wrap:wrap;justify-content:space-between;gap:6px;padding:13px 0;height:auto}
+  header:has(#open-panel:not([hidden])) .brand{width:100%;font-size:19px}
+  #open-panel{margin:0}
+}

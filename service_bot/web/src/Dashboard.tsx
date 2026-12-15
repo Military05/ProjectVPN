@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BellRing, CalendarClock, CalendarDays, ChartNoAxesCombined, Check, ChevronRight, CircleCheckBig, Clock, CreditCard, Inbox, LogOut, Menu, Newspaper, Plus, RefreshCw, Tags, Users, X } from 'lucide-react'
+import { BellRing, CalendarClock, CalendarDays, ChartNoAxesCombined, Check, ChevronRight, CircleCheckBig, Clock, CreditCard, Inbox, LogOut, Menu, Newspaper, Plus, RefreshCw, ShieldCheck, Tags, Users, X } from 'lucide-react'
 import { describe, save, useQuery, useSearch } from './api.ts'
 import { expiredPromise, filters, formatDate, serviceKeys, services, stateOf, type Bill, type Bills, type Editor, type Filter, type Page, type Service, type Session, type User } from './model.ts'
 import { Brand, Pagination, Profile, Progress, SearchBox, ServiceName } from './ui.tsx'
@@ -9,6 +9,7 @@ import { Cycles } from './Cycles.tsx'
 import { Finance } from './Finance.tsx'
 import { money } from './financeModel.ts'
 import { News } from './News.tsx'
+import { Vpn } from './Vpn.tsx'
 import { Tariffs } from './Tariffs.tsx'
 import { formatPrice } from './tariffModel.ts'
 
@@ -71,7 +72,8 @@ function BillRow({ bill, today, edit, requestVisibility }: {
 }
 
 export function Dashboard({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const [section, setSection] = useState<'bills' | 'users' | 'news' | 'tariffs' | 'finance' | 'cycles'>(() => {
+  const [section, setSection] = useState<'bills' | 'users' | 'news' | 'tariffs' | 'finance' | 'cycles' | 'vpn'>(() => {
+    if (session.vpn && window.location.hash === '#vpn') return 'vpn'
     if (window.location.hash === '#cycles') return 'cycles'
     if (window.location.hash === '#finance') return 'finance'
     if (window.location.hash === '#tariffs') return 'tariffs'
@@ -104,7 +106,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
   const clients = useQuery<Page<User> & { today: string }>(users ? 'users?' + params : null, revision)
   const { data, error } = users ? clients : bills
   function navigate(next: typeof section, key: Service | '' = '') {
-    window.history.replaceState(null, '', next === 'news' || next === 'tariffs' || next === 'finance' || next === 'cycles' ? '/#' + next : '/')
+    window.history.replaceState(null, '', next === 'news' || next === 'tariffs' || next === 'finance' || next === 'cycles' || next === 'vpn' ? '/#' + next : '/')
     setFinanceId(undefined)
     setSection(next)
     setService(key)
@@ -177,8 +179,11 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
         <button aria-pressed={users} onClick={() => navigate('users')}><Users/>Пользователи</button>
         <button aria-pressed={tariffs} onClick={() => navigate('tariffs')}><Tags/>Тарифы</button>
         <button aria-pressed={news} onClick={() => navigate('news')}><Newspaper/>Новости</button>
-        <h2>Сервисы</h2>
-        {serviceKeys.map(key => <button key={key} aria-pressed={service === key} onClick={() => navigate('bills',key)}><ServiceName service={key}/></button>)}
+        {session.vpn && <button aria-pressed={section === 'vpn'} onClick={() => navigate('vpn')}><ShieldCheck/>VPN</button>}
+        <h2>{session.vpn ? 'Начисления по сервисам' : 'Сервисы'}</h2>
+        {serviceKeys.map(key => <button key={key} aria-pressed={service === key} onClick={() => navigate('bills',key)}>
+          {session.vpn && key === 'vpn' ? <span className="service"><ShieldCheck className="vpn" size={17}/>Начисления VPN</span> : <ServiceName service={key}/>}
+        </button>)}
       </nav>
       <div className="account">
         {logoutError && <div role="alert">{logoutError}</div>}
@@ -188,7 +193,8 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
         </div>
       </div>
     </aside>
-    {section === 'cycles' ? <Cycles csrf={session.csrf} openMenu={() => setMenu(true)} revision={revision}
+    {section === 'vpn' && session.vpn ? <Vpn openMenu={() => setMenu(true)} revision={revision} refresh={refresh}/> :
+    section === 'cycles' ? <Cycles csrf={session.csrf} openMenu={() => setMenu(true)} revision={revision}
       refresh={refresh} notify={setToast} openBill={openBill}/> : section === 'finance' ? <Finance csrf={session.csrf} openMenu={() => setMenu(true)} revision={revision}
       refresh={refresh} notify={setToast} openBill={openBill}/> :
     tariffs ? <Tariffs csrf={session.csrf} openMenu={() => setMenu(true)} revision={revision}

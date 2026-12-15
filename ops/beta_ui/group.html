@@ -15,6 +15,7 @@
         <path d="m9 18 5 5 11-11" stroke="#adf2cf" fill="none" stroke-width="3"/>
       </svg>ProjectVPN
     </div>
+    <a id="open-panel" target="_blank" rel="noopener noreferrer" hidden>Панель Family ↗</a>
     <button class="pill" id="open-summary" hidden aria-haspopup="dialog">Сводка группы <span aria-hidden="true">↗</span></button>
   </header>
   <dialog id="overview" aria-labelledby="summary-heading">
@@ -41,6 +42,7 @@
     <div class="intro">
       <h1>Тестовая группа</h1>
       <p>Начните с покупки или выберите «02», чтобы увидеть окончание подписки за минуту. Все платежи учебные.</p>
+      <p class="panel-info" id="panel-info" hidden>Логин и временный пароль для панели Family указаны в окне запуска.</p>
     </div>
     <nav id="buyers" aria-label="Учебные покупатели">
       <button data-account="0" aria-pressed="true"><span>01</span>Новый клиент</button>
@@ -64,7 +66,7 @@
         <form id="family-input" hidden>
           <label for="message">Сообщение в Family</label>
           <div class="compose">
-            <input id="message" maxlength="160" placeholder="Напишите вопрос или команду" autocomplete="off">
+            <input id="message" maxlength="160" placeholder="Вопрос или команда" autocomplete="off">
             <button type="submit">Отправить</button>
           </div>
           <button type="button" class="link" id="photo">Отправить учебное фото</button>

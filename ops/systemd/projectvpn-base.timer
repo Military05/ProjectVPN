@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN archive schedule base
+
+[Timer]
+OnCalendar=Sun *-*-* 01:15:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=projectvpn-vault@base.service
+
+[Install]
+WantedBy=timers.target

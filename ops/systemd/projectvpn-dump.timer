@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN archive schedule dump
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=projectvpn-vault@dump.service
+
+[Install]
+WantedBy=timers.target

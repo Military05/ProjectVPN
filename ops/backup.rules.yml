@@ -1,0 +1,34 @@
+groups:
+  - name: projectvpn-backup
+    rules:
+      - alert: ProjectVPNBackupUnavailable
+        expr: |
+          projectvpn_backup_check_ok != 1
+          or time() - projectvpn_backup_check_timestamp_seconds > 180
+          or absent(projectvpn_backup_check_timestamp_seconds)
+        for: 1m
+        labels: {severity: critical, owner: operations}
+        annotations:
+          summary: "Недоступен архив ProjectVPN или прерван контроль"
+          description: "Проверьте хранилище, соединение приёмника WAL и последний код ошибки в журнале vault."
+      - alert: ProjectVPNRecoveryPointOverdue
+        expr: |
+          time() - projectvpn_backup_check_point_seconds > 900
+          or absent(projectvpn_backup_check_point_seconds)
+        labels: {severity: critical, owner: operations}
+        annotations:
+          summary: "Для ProjectVPN нет подтверждённой точки за последние 15 минут"
+          description: "Проверьте непрерывность WAL и доставку журналов агентов. Сохраните прежние копии."
+      - alert: ProjectVPNBackupScrubFailed
+        expr: |
+          projectvpn_backup_scrub_ok != 1
+          or time() - projectvpn_backup_scrub_timestamp_seconds > 93600
+          or absent(projectvpn_backup_scrub_timestamp_seconds)
+        labels: {severity: critical, owner: operations}
+        annotations:
+          summary: "Не подтверждена пригодность архивной цепочки ProjectVPN"
+      - alert: ProjectVPNBackupWindow
+        expr: projectvpn_backup_scrub_retained_days < 14 or projectvpn_backup_scrub_longest_gap_seconds > 900
+        labels: {severity: warning, owner: operations}
+        annotations:
+          summary: "История ProjectVPN короче 14 дней или интервал между точками превышал 15 минут"

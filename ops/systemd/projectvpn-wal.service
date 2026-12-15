@@ -1,0 +1,24 @@
+[Unit]
+Description=ProjectVPN PostgreSQL WAL receiver on the backup host
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/projectvpn-archive
+
+[Service]
+Type=simple
+User=projectvpn-backup
+Group=projectvpn-backup
+UMask=0077
+EnvironmentFile=/etc/projectvpn/backup.env
+ExecStart=/usr/bin/python3 /opt/projectvpn/ops/vault.py receive
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/srv/projectvpn-archive
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

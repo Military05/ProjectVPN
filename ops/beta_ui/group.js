@@ -113,14 +113,14 @@ function display(data) {
     }
     $("keyboard").append(holder);
   }
-  const active = profile === "active" && until;
+  const active = profile === "active" && until && Date.parse(until) > Date.now();
   const last = orders[0];
   const pending = last && ["pending","checking","unavailable"].includes(last.state);
   const processing = payment || refund || last?.issuance === "preparing";
   $("status").textContent = processing ? "Обновляем подписку" : pending ? "Ожидаем оплату" :
     active ? "Подписка активна" : last?.state === "refunded" ? "Платёж возвращён" :
     last ? labels[last.issuance || last.state] || "Проверка заказа" : "Нет подписки";
-  $("term").textContent = active ? "Доступ до " + date(until) + (data.trial ? " · " + clockTime(until) : "") :
+  $("term").textContent = active ? "Доступ до " + date(until) + (data.trial ? " · " + clockTime(until) + " на этом Mac" : "") :
     pending ? "Заказ №" + last.payment_order_id + " · " + money(last) :
     last ? "Выберите заказ, чтобы узнать подробности." : "Начните с кнопки «Выбрать тариф» в боте.";
   canProbe = data.can_probe && !processing;
@@ -222,6 +222,45 @@ async function submit(action, context = {}) {
     $("probe").disabled = !canProbe;
   }
 }
+async function showSummary() {
+  const box = $("overview");
+  if (!box.open) box.showModal();
+  $("refresh-summary").disabled = true;
+  $("summary-time").textContent = "Собираем данные…";
+  $("summary-counts").replaceChildren();
+  $("summary-payments").replaceChildren();
+  try {
+    const s = await request("summary",{});
+    $("summary-time").textContent = "По всей группе на " + clockTime(s.as_of) + " · на этом Mac";
+    for (const [label, value, note] of [
+      ["Зарегистрированы", s.registered + " из " + s.participants, "Заказов · " + s.orders],
+      ["Доступ оплачен", s.covered, "С профилем · " + s.with_profile],
+      ["Продления выданы", s.renewals, "Будущих периодов · " + s.upcoming],
+      ["Периоды завершены", s.ended, "Ждут решения или выдачи · " + s.unresolved]
+    ]) {
+      const tile = document.createElement("div");
+      for (const [tag, text] of [["span",label],["b",value],["p",note]]) {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        tile.append(node);
+      }
+      $("summary-counts").append(tile);
+    }
+    for (const row of s.totals) {
+      const amount = n => money({currency:row.currency,amount_minor:n});
+      item("summary-payments","Оплаты · " + row.payments,amount(row.paid_minor));
+      item("summary-payments","Возвраты · " + row.refunds,amount(row.refunded_minor));
+      item("summary-payments","После возвратов",amount(row.paid_minor - row.refunded_minor));
+    }
+  } catch {
+    $("summary-time").textContent = "Сводка недоступна. Обновите её через несколько секунд.";
+  } finally {
+    $("refresh-summary").disabled = false;
+  }
+}
+$("open-summary").onclick = showSummary;
+$("refresh-summary").onclick = showSummary;
+$("hide-summary").onclick = () => $("overview").close();
 $("buyers").onclick = event => {
   const button = event.target.closest("button");
   if (!button || busy) return;

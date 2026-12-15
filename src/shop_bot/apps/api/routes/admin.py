@@ -37,6 +37,13 @@ async def runtime_info(container: ServiceContainer = Depends(get_container)) -> 
     }
 
 
+@router.get("/pilot/summary")
+async def pilot_summary(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    settings = container.settings
+    participants = settings.beta_telegram_ids if settings.closed_beta_enabled else []
+    return await container.applications.admin.pilot_summary(participants)
+
+
 @router.post("/pilot")
 async def pilot_action(
     payload: PilotAction, container: ServiceContainer = Depends(get_container),

@@ -15,8 +15,16 @@
         <path d="m9 18 5 5 11-11" stroke="#adf2cf" fill="none" stroke-width="3"/>
       </svg>ProjectVPN
     </div>
-    <span class="pill">Закрытая бета</span>
+    <button class="pill" id="open-summary" aria-haspopup="dialog">Сводка группы <span aria-hidden="true">↗</span></button>
   </header>
+  <dialog id="overview" aria-labelledby="summary-heading">
+    <div class="row"><h2 id="summary-heading">Закрытая группа</h2><button class="link" id="hide-summary">Закрыть</button></div>
+    <p id="summary-time" role="status"></p>
+    <div id="summary-counts"></div>
+    <div id="summary-payments"></div>
+    <p class="note">Здесь только учебные заказы текущего запуска. Списаний с карт нет.</p>
+    <button id="refresh-summary">Обновить сводку</button>
+  </dialog>
   <main>
     <div class="intro">
       <h1>Тестовая группа</h1>

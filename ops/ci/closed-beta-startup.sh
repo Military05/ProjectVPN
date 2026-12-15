@@ -91,8 +91,12 @@ with httpx.Client(base_url="http://127.0.0.1:8080", trust_env=False) as api:
     r = api.get("/admin/runtime", headers={"X-Admin-Token": os.environ["ADMIN_API_TOKEN"]}).raise_for_status().json()
     assert r["closed_beta"] and r["new_sales_paused"] and r["participants"] == 1
     assert not r["customer_messages_enabled"] and r["version"] == os.environ["OPS_REVISION"]
+    assert api.get("/admin/pilot/summary").status_code in (401, 403)
+    summary = api.get("/admin/pilot/summary", headers={"X-Admin-Token": os.environ["ADMIN_API_TOKEN"]}).raise_for_status().json()
+    assert summary["enabled"] and summary["participants"] == 1 and not summary["totals"]
+    assert summary["orders"] == summary["with_profile"] == summary["registered"] == 0
     assert api.get("http://node-agent:8090/agent/health").status_code == 401
-print("Schema, API, worker heartbeat, agent authentication and sales pause OK")
+print("Schema, API, worker heartbeat, agent authentication, sales pause and protected group summary OK")
 PY
 compose_pilot exec -T payment-gateway sh -ec '
   curl --noproxy "*" --resolve entry.ci.example.org:8443:127.0.0.1 --cacert /run/secrets/pilot_cert \

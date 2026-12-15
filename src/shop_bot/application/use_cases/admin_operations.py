@@ -28,6 +28,14 @@ class AdminOperations:
     revoke_vpn: RevokeVpn | None = None
     expiry_policy: ExpiryPolicy = ExpiryPolicy()
 
+    async def pilot_summary(self, participants: list[int]) -> dict[str, Any]:
+        if not participants:
+            return {"enabled": False}
+        now = self.clock()
+        async with self.uow_factory() as uow:
+            snapshot = await uow.admin.pilot_summary([str(uid) for uid in participants], now)
+        return {"enabled": True, "as_of": now, "participants": len(participants), **snapshot}
+
     async def list_tariffs(self) -> list[dict[str, Any]]:
         async with self.uow_factory() as uow:
             rows = await uow.admin.list_tariffs(include_disabled=True)

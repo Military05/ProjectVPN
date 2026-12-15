@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from shop_bot.core.exceptions import ConflictError
@@ -16,6 +17,48 @@ from shop_bot.infrastructure.persistence.sqlalchemy.tables import tariff_specs, 
 class AdminRepository:
     def __init__(self, connection: AsyncConnection) -> None:
         self.connection = connection
+
+    async def pilot_summary(self, contacts: list[str], now: datetime) -> Mapping[str, Any]:
+        """One snapshot of enrolled customers. Never join ledger rows to individual periods."""
+        result = await self.connection.execute(text("""
+            WITH members AS (
+                SELECT DISTINCT user_id FROM user_contacts
+                WHERE contact_type = 'telegram_id' AND contact_value = ANY(CAST(:contacts AS text[]))
+            ), orders AS (
+                SELECT o.payment_order_id FROM payment_orders o JOIN members m USING (user_id)
+            ), periods AS (
+                SELECT s.user_id, p.subscription_id, p.starts_at, p.expires_at, s.status
+                FROM subscriptions s JOIN members m USING (user_id)
+                JOIN subscription_periods p USING (subscription_id) WHERE p.is_paid
+            ), current_access AS (
+                SELECT DISTINCT user_id, subscription_id FROM periods
+                WHERE status = 'active' AND starts_at <= :now AND expires_at > :now
+            ), money AS (
+                SELECT t.currency,
+                       count(*) FILTER (WHERE t.transaction_type='payment_paid') AS payments,
+                       count(*) FILTER (WHERE t.transaction_type='refund_succeeded') AS refunds,
+                       coalesce(sum(t.amount_minor) FILTER (WHERE t.transaction_type='payment_paid'),0) AS paid_minor,
+                       coalesce(sum(t.amount_minor) FILTER (WHERE t.transaction_type='refund_succeeded'),0) AS refunded_minor
+                FROM provider_transactions t JOIN orders o USING (payment_order_id)
+                WHERE (t.transaction_type='payment_paid' AND t.transaction_status='paid')
+                   OR (t.transaction_type='refund_succeeded' AND t.transaction_status='succeeded')
+                GROUP BY t.currency
+            )
+            SELECT (SELECT count(*) FROM members) AS registered,
+                   (SELECT count(*) FROM orders) AS orders,
+                   (SELECT count(*) FROM current_access) AS covered,
+                   (SELECT count(DISTINCT a.user_id) FROM current_access a
+                    JOIN vpn_configurations v USING (subscription_id)
+                    WHERE v.status='active' AND v.desired_state='active') AS with_profile,
+                   (SELECT count(*) FROM periods WHERE status='active' AND starts_at > :now) AS upcoming,
+                   (SELECT count(*) FROM periods WHERE expires_at <= :now) AS ended,
+                   (SELECT count(*) FROM access_fulfillments f JOIN orders o USING (payment_order_id)
+                    WHERE f.purchase_kind='renewal' AND f.status='ready') AS renewals,
+                   (SELECT count(*) FROM access_fulfillments f JOIN orders o USING (payment_order_id)
+                    WHERE f.status IN ('paid_waiting','issuing','review','refund_requested')) AS unresolved,
+                   coalesce((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.currency) FROM money m), '[]'::jsonb) AS totals
+        """), {"contacts": contacts, "now": now})
+        return result.mappings().one()
 
     async def list_tariffs(self, *, include_disabled: bool = True) -> list[Mapping[str, Any]]:
         query: Select[Any] = (

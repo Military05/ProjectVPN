@@ -6,6 +6,21 @@ header,.row,.statusline,.item{justify-content:space-between}
 header{height:84px;border-bottom:1px solid #dae3df}
 .brand{font-size:22px;letter-spacing:-.8px;font-weight:750;gap:10px}
 .pill{background:#deede7;color:#19554b;font-weight:600;font-size:13px;border-radius:20px;padding:8px 14px}
+.pill span{font-size:16px;margin-left:4px}
+dialog{background:white;color:inherit;width:min(520px,calc(100% - 24px));border:0;border-radius:22px;padding:24px;max-height:92dvh}
+dialog::backdrop{background:#071d1eb0}
+dialog h2{font-size:23px}
+#summary-time{font-size:13px;margin:6px 0 20px}
+#summary-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#summary-counts div{background:#edf5f2;padding:14px;border-radius:14px}
+#summary-counts b{display:block;color:#11594f;font-size:26px;margin:5px 0}
+#summary-counts span{font-size:14px;font-weight:600}
+#summary-counts p,dialog .note{font-size:13px;line-height:1.35}
+#summary-payments .item{font-weight:550}
+#summary-payments .item span{font-weight:700;font-size:15px}
+dialog .note{padding:18px 0}
+#refresh-summary{width:100%;background:#116457;color:white}
+@media(max-width:450px){dialog{padding:17px}dialog h2{font-size:20px}#summary-counts div{padding:11px}}
 h1,h2,p{margin:0}
 h1{font-size:clamp(29px,3vw,38px);letter-spacing:-1.35px;line-height:1.13}
 h2{font-size:19px;letter-spacing:-.45px}

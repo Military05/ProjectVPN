@@ -36,6 +36,7 @@
     ["capacity", "/admin/capacity"],
     ["runtime", "/admin/runtime"],
     ["requests", "/admin/pilot/requests"],
+    ["groupSummary", "/admin/pilot/summary"],
     ["messages", "/admin/notifications"],
     ["opsAlerts", "/admin/operations/alerts"],
     ["nodes", "/admin/nodes"],
@@ -584,6 +585,7 @@
       })}
       ${renderErrorSummary()}
       ${renderPilotControl(true)}
+      ${renderPilotSummary()}
       ${renderDutyIncidents()}
       ${warnings.length ? alertBox("warning", "Что требует внимания", warnings.join(" ")) : ""}
       <section class="grid-4" aria-label="Ключевые метрики">
@@ -1055,6 +1057,17 @@
         if (["dashboard", "capacity"].includes(state.route) && !$("#modal-root").innerHTML.trim()) renderRoute();
       }
       if (runtime?.closed_beta) {
+        if (state.route === "dashboard") {
+          const summary = await apiRequest("/admin/pilot/summary").catch(() => null);
+          if (state.token !== token) return;
+          if (summary) {
+            state.data.groupSummary = summary;
+            delete state.errors.groupSummary;
+          } else {
+            state.errors.groupSummary = new Error("Сводка группы недоступна");
+          }
+          if (state.route === "dashboard" && !$("#modal-root").innerHTML.trim()) renderRoute();
+        }
         const queue = await apiRequest("/admin/pilot/requests").catch(() => null);
         if (state.token !== token) return;
         if (Array.isArray(queue)) {
@@ -1238,6 +1251,33 @@
         });
       },
     });
+  }
+
+  function renderPilotSummary() {
+    if (!state.data.runtime?.closed_beta) return "";
+    const s = state.data.groupSummary;
+    if (state.errors.groupSummary || !s?.enabled)
+      return alertBox("warning", "Не удалось загрузить закрытую группу", "Обновите данные для сверки.");
+    const amounts = s.totals.map(row => {
+      const paid = formatMoney(row.paid_minor, row.currency);
+      const returned = formatMoney(row.refunded_minor, row.currency);
+      const net = formatMoney(row.paid_minor - row.refunded_minor, row.currency);
+      return `Оплаты (${row.payments}) · ${paid}  /  Возвраты (${row.refunds}) · ${returned}  /  После возвратов · ${net}`;
+    });
+    const attention = s.unresolved || s.covered !== s.with_profile;
+    return `<section class="stack-sm" aria-label="Закрытая группа">
+      <h2 class="card-title">Закрытая группа · ${Number(s.participants)} чел.</h2>
+      <p class="muted">Вся история участников текущего списка. Срез на ${escapeHtml(formatTermDate(s.as_of))}.</p>
+      <div class="grid-4">
+        ${statCard("Зарегистрировались", s.registered, `Заказов · ${s.orders}`)}
+        ${statCard("Доступ оплачен", s.covered, `С активным профилем · ${s.with_profile}`)}
+        ${statCard("Продления выданы", s.renewals, `Будущих периодов · ${s.upcoming}`)}
+        ${statCard("Периоды завершены", s.ended, `Ждут выдачи или решения · ${s.unresolved}`)}
+      </div>
+      ${amounts.length ? amounts.map(amount => alertBox("info", "Операции магазина", amount)).join("") :
+        `<p class="muted">Подтверждённых операций магазина пока нет.</p>`}
+      ${attention ? alertBox("warning", "Проверьте выдачу", "Сверьте оплаченные заказы с профилями в разделе «Места».") : ""}
+    </section>`;
   }
 
   function renderCapacity() {

@@ -261,6 +261,13 @@ class Group:
             view = self.views[index]
             action = data.get("action")
             outcome = {}
+            if action == "summary":
+                response = self.lab.http.get("/admin/pilot/summary", headers=self.lab.admin)
+                summary = response.raise_for_status().json()
+                require(summary.get("enabled") and summary.get("participants") == len(self.views),
+                        "group_summary_required")
+                return {k: summary[k] for k in ("as_of", "participants", "registered", "orders", "covered",
+                                                "with_profile", "upcoming", "ended", "renewals", "unresolved", "totals")}
             if action == "start":
                 self.runner.run(self.send(view))
             elif action == "press":

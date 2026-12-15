@@ -20,11 +20,11 @@
   <main>
     <div class="intro">
       <h1>Тестовая группа</h1>
-      <p>Выберите покупателя и пройдите его путь в боте. Все платежи учебные.</p>
+      <p>Начните с покупки или выберите «02», чтобы увидеть окончание подписки за минуту. Все платежи учебные.</p>
     </div>
     <nav id="buyers" aria-label="Учебные покупатели">
       <button data-account="0" aria-pressed="true"><span>01</span>Новый клиент</button>
-      <button data-account="1" aria-pressed="false"><span>02</span>Подписка</button>
+      <button data-account="1" aria-pressed="false"><span>02</span>Последняя минута</button>
       <button data-account="2" aria-pressed="false"><span>03</span>Продление</button>
       <button data-account="3" aria-pressed="false"><span>04</span>Возврат</button>
     </nav>
@@ -47,8 +47,14 @@
           <div class="statusline"><span id="customer">Покупатель 01</span><span class="live">Xray</span></div>
           <h2 id="status">Загружаем…</h2>
           <p id="term"></p>
+          <div class="cycle" id="cycle" hidden>
+            <div class="row"><strong id="cycle-title">До конца подписки</strong><time id="clock">01:00</time></div>
+            <progress id="remaining" value="60" max="60" aria-label="Остаток времени"></progress>
+            <p id="cycle-info"></p>
+          </div>
           <button id="probe" disabled>Проверить подключение</button>
           <p id="feedback" aria-live="polite">Туннель ведёт только на контрольный адрес Mac.</p>
+          <button id="shorten" hidden>Оставить 1 минуту</button>
         </section>
         <section class="card">
           <div class="row"><h2>Заказы</h2><button class="link" id="update">Обновить</button></div>

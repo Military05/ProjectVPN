@@ -236,6 +236,9 @@ def run(args) -> None:
             (lab.folder / "shop").mkdir()
             migrate(lab.folder, lab.env)
             seed(lab.pg)
+            if args.group:
+                lab.env.update(BACKGROUND_SYNC_INTERVAL_SECONDS="5", VPN_EXPIRY_REPAIRS_PER_MINUTE="12",
+                               VPN_EXPIRY_READS_PER_MINUTE="36")
             print("Готовлю профиль и проверяю соединение с агентом…", flush=True)
             view = provision_panel(lab, assets, stack)
             if args.group:

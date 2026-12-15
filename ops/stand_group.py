@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import html
+import math
 import re
 import secrets
 import threading
 import time
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import redis.asyncio
@@ -102,6 +104,7 @@ class Group:
         self.lock = threading.Lock()
         self.stack = ExitStack()
         self.counter = 0
+        self.trials: dict[int, tuple[int, datetime]] = {}
 
     def __enter__(self):
         try:
@@ -177,6 +180,76 @@ class Group:
         require([len([p for p in v.get("periods", telegram_id=v.uid)["periods"] if p["is_paid"]])
                  for v in self.views] == [0, 1, 2, 0], "group_periods")
 
+    def last_minute(self, view, number: int) -> bool:
+        """Move one synthetic paid period to its final minute. Never accept a duration or a DB from the UI."""
+        if type(number) is not int or not 0 < number < 2**63:
+            raise ValueError
+        lab = self.lab
+        require(lab.folder.name.startswith("projectvpn-stand-") and lab.pg.env["PGHOST"] == "127.0.0.1"
+                and lab.pg.env["PGUSER"] == "pvbeta" and lab.env["YOOKASSA_SHOP_ID"] == "stand"
+                and (lab.folder / "shop" / f"paid-{number}").is_file(), "group_stand_required")
+        dashboard = view.get("dashboard", telegram_id=view.uid)
+        profile = dashboard.get("vpn_configuration") or {}
+        sub = dashboard.get("subscription") or {}
+        if profile.get("status") != "active" or not sub:
+            return False
+        config = int(profile["vpn_configuration_id"])
+        user = int(dashboard["user"]["user_id"])
+        sid = int(sub["subscription_id"])
+        # Lock this actor's funded period and reject renewals, stale buttons and duplicate clicks.
+        point = lab.pg.sql(f"""
+            WITH candidate AS (
+                SELECT p.subscription_period_id FROM subscription_periods p
+                JOIN subscriptions s USING (subscription_id)
+                JOIN vpn_configurations v USING (subscription_id)
+                WHERE s.user_id={user} AND s.subscription_id={sid} AND s.status='active'
+                  AND v.vpn_configuration_id={config} AND v.status='active' AND v.desired_state='active'
+                  AND p.is_paid AND p.payment_order_id={number} AND p.starts_at <= now()
+                  AND p.expires_at > now() + interval '1 minute'
+                  AND NOT EXISTS (SELECT 1 FROM subscription_periods future
+                     WHERE future.subscription_id=s.subscription_id AND future.is_paid
+                       AND future.expires_at > now() AND future.subscription_period_id <> p.subscription_period_id)
+                FOR UPDATE OF s,p
+            )
+            UPDATE subscription_periods p SET expires_at=date_trunc('second',now()) + interval '1 minute'
+            FROM candidate c WHERE c.subscription_period_id=p.subscription_period_id
+            RETURNING extract(epoch FROM p.expires_at)
+        """)
+        if not point:
+            return False
+        view.previous = profile["client_uuid"]
+        self.trials[view.uid] = number, datetime.fromtimestamp(float(point), UTC)
+        # Deliver the new end time through the same reconciliation and agent queue used by the app.
+        response = lab.http.post(f"/admin/vpn-configurations/{config}/expiry/retry", headers=lab.admin,
+                                 json={"reason": "Последняя минута учебной подписки на Mac"})
+        result = response.raise_for_status().json()["status"]
+        if result not in {"queued", "pending", "confirmed"}:
+            return False
+        # Show the new confirmed expiry in the bot, not the old date while the worker is still writing.
+        limit = time.monotonic() + 5
+        while time.monotonic() < limit:
+            sync = view.get("dashboard", telegram_id=view.uid).get("expiry_sync") or {}
+            if sync.get("status") == "confirmed":
+                return True
+            time.sleep(.15)
+        return False
+
+    def cycle(self, view, state: dict) -> dict:
+        now = datetime.now(UTC)
+        paid = [p for p in state["periods"] if p["is_paid"]]
+        active = [p for p in paid if datetime.fromisoformat(p["expires_at"]) > now]
+        trial = self.trials.get(view.uid)
+        if trial:
+            number, deadline = trial
+            if (any(p["payment_order_id"] == number for p in paid)
+                    and all(p["payment_order_id"] == number for p in active)):
+                return {"trial": {"order": number, "remaining": max(0, math.ceil((deadline - now).total_seconds())),
+                                  "deadline": deadline.isoformat()}}
+            self.trials.pop(view.uid, None)
+        if state["profile"] == "active" and len(active) == 1 and datetime.fromisoformat(active[0]["starts_at"]) <= now:
+            return {"shorten_order": active[0]["payment_order_id"]}
+        return {}
+
     def state(self):
         return self.action({"action": "read", "account": 0})
 
@@ -203,6 +276,15 @@ class Group:
                     self.runner.run(self.send(view, f"ui2:check:{value}"))
                 else:
                     self.runner.run(self.send(view, value))
+            elif action == "last_minute":
+                if not self.last_minute(view, data.get("order")):
+                    outcome["trial_unavailable"] = True
+                self.runner.run(self.send(view))
+            elif action == "watch":
+                trial = self.trials.get(view.uid)
+                if trial and trial[0] == data.get("order") and datetime.now(UTC) >= trial[1]:
+                    self.runner.run(self.send(view))
+                    outcome.update(view.action({"action": "probe"}))
             elif action == "probe":
                 outcome.update(view.action({"action": "probe"}))
             elif action in ("order", "refund", "pay"):
@@ -224,4 +306,5 @@ class Group:
             subscription = result["subscription"] or {}
             return {"account": index, "bot": self.session.screens[view.uid], "orders": result["orders"],
                     "periods": result["periods"], "profile": result["profile"], "can_probe": result["can_probe"],
-                    "until": subscription.get("access_until") or subscription.get("expires_at"), **outcome}
+                    "until": subscription.get("access_until") or subscription.get("expires_at"),
+                    **self.cycle(view, result), **outcome}

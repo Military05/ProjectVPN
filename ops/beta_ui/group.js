@@ -21,7 +21,62 @@ const money = row => (row.amount_minor / 100).toLocaleString("ru-RU", {
   currency:row.currency,style:"currency",minimumFractionDigits:0,maximumFractionDigits:2
 });
 const date = value => new Date(value).toLocaleDateString("ru-RU", {day:"numeric",month:"short",year:"numeric"});
+const clockTime = value => new Date(value).toLocaleTimeString("ru-RU", {hour:"2-digit",minute:"2-digit",second:"2-digit"});
 let account = 0, busy = false, payment = null, refund = null, timer, retries = 0, canProbe = false;
+let interval, nextCheck, trialOrder, attempts = 0, closed = false;
+function clearWatch() {
+  clearInterval(interval);
+  clearTimeout(nextCheck);
+}
+function showTrial(data, processing, pending) {
+  clearWatch();
+  const {trial, shorten_order: order} = data;
+  $("shorten").hidden = !order || !!processing || !!pending;
+  $("shorten").onclick = order ? () => {
+    if (window.confirm("Оставить одну минуту у учебной подписки по заказу №" + order +
+        "? Другие покупатели сохранят свои сроки."))
+      submit("last_minute", {order});
+  } : null;
+  $("cycle").hidden = !trial;
+  if (data.trial_unavailable) notice("Не удалось подтвердить смену срока. Обновите заказы и проверьте состояние профиля.");
+  if (!trial) {
+    trialOrder = null;
+    return;
+  }
+  if (trialOrder !== trial.order) {
+    trialOrder = trial.order;
+    attempts = 0;
+    closed = false;
+  }
+  if (!trial.remaining && data.probe) closed = data.probe === "denied";
+  const end = Date.now() + trial.remaining * 1000;
+  function tick() {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    $("clock").textContent = left === 60 ? "01:00" : "00:" + String(left).padStart(2,"0");
+    $("remaining").value = left;
+    if (left) return;
+    clearInterval(interval);
+    $("cycle-title").textContent = "Срок закончился";
+    $("cycle-info").textContent = closed ? "Xray отклонил новое соединение. Контрольный клиент в сети." :
+      attempts >= 5 ? "Нажмите «Проверить подключение», чтобы повторить проверку." :
+      "Проверяем, закрылся ли доступ именно у этого покупателя…";
+    if (closed) {
+      $("status").textContent = "Доступ закрыт";
+      $("term").textContent = "Можно оформить новую подписку в боте.";
+    } else if (attempts < 5 && !processing && !pending) {
+      $("status").textContent = "Срок закончился";
+      $("term").textContent = "Ждём подтверждения от узла.";
+      nextCheck = setTimeout(() => {
+        attempts++;
+        submit("watch", {order:trial.order});
+      }, attempts === 0 ? 150 : 2200);
+    }
+  }
+  $("cycle-title").textContent = "До конца подписки";
+  $("cycle-info").textContent = "Проверьте соединение сейчас или продлите доступ в боте. После отсчёта проверка запустится сама.";
+  if (trial.remaining) interval = setInterval(tick, 250);
+  tick();
+}
 function notice(message = "") {
   $("notice").textContent = message;
   $("notice").hidden = !message;
@@ -65,10 +120,11 @@ function display(data) {
   $("status").textContent = processing ? "Обновляем подписку" : pending ? "Ожидаем оплату" :
     active ? "Подписка активна" : last?.state === "refunded" ? "Платёж возвращён" :
     last ? labels[last.issuance || last.state] || "Проверка заказа" : "Нет подписки";
-  $("term").textContent = active ? "Доступ до " + date(until) :
+  $("term").textContent = active ? "Доступ до " + date(until) + (data.trial ? " · " + clockTime(until) : "") :
     pending ? "Заказ №" + last.payment_order_id + " · " + money(last) :
     last ? "Выберите заказ, чтобы узнать подробности." : "Начните с кнопки «Выбрать тариф» в боте.";
   canProbe = data.can_probe && !processing;
+  showTrial(data, processing, pending);
   if (data.probe) $("feedback").textContent = probeResult[data.probe] || probeResult.unavailable;
   if (processing) $("feedback").textContent = "Ожидаем подтверждения на узле…";
   $("orders").replaceChildren();
@@ -103,8 +159,11 @@ function display(data) {
   const current = periods.filter(p => p.is_paid);
   $("terms").hidden = !current.length;
   $("periods").replaceChildren();
-  for (const p of current) item("periods",date(p.starts_at) + " — " + date(p.expires_at),
-    new Date(p.starts_at) > new Date() ? "Будущий" : new Date(p.expires_at) > new Date() ? "Действует" : "Завершён");
+  for (const p of current) {
+    const format = date(p.starts_at) === date(p.expires_at) ? clockTime : date;
+    item("periods",format(p.starts_at) + " — " + format(p.expires_at),
+      new Date(p.starts_at) > new Date() ? "Будущий" : new Date(p.expires_at) > new Date() ? "Действует" : "Завершён");
+  }
 }
 async function request(action, context) {
   const response = await fetch("/action", {
@@ -118,9 +177,11 @@ async function submit(action, context = {}) {
   if (busy) return;
   busy = true;
   clearTimeout(timer);
+  clearWatch();
   document.querySelectorAll("button").forEach(button => button.disabled = true);
   notice();
-  if (action === "probe") $("feedback").textContent = "Проверяем соединение…";
+  if (action === "probe" || action === "watch") $("feedback").textContent = "Проверяем соединение…";
+  if (action === "last_minute") $("feedback").textContent = "Обновляем срок на учебном узле…";
   try {
     let data = await request(action,context);
     if (data.stale) {
@@ -147,12 +208,13 @@ async function submit(action, context = {}) {
         payment = refund = null;
       }
     }
+    if (action === "last_minute") $("feedback").textContent = "Проверка идёт через локальный Xray.";
     display(data);
   } catch (error) {
     notice(error.message === "403" ? "Откройте свежую ссылку из окна запуска." :
       "Стенд не ответил. Действие могло выполниться. Обновите заказы перед повтором.");
     $("keyboard").replaceChildren();
-    $("settle").hidden = $("refund").hidden = true;
+    $("settle").hidden = $("refund").hidden = $("shorten").hidden = true;
     canProbe = false;
   } finally {
     busy = false;
@@ -166,7 +228,7 @@ $("buyers").onclick = event => {
   const selected = Number(button.dataset.account);
   if (account === selected) return;
   account = selected;
-  payment = refund = null;
+  trialOrder = payment = refund = null;
   $("feedback").textContent = "Туннель ведёт только на контрольный адрес Mac.";
   submit("read");
 };

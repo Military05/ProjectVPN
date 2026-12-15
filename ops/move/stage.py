@@ -144,6 +144,8 @@ def inspect_bundle(data, role, revision, digest):
                 "templates/family-vpn-api.socket",
                 "templates/family-vpn-api.service",
             }
+            if "family/app/vpn_bridge/devices.py" in names:
+                require("family/app/vpn_bridge/connection_guide.json" in names, "missing VPN guide")
             for file in ("main.py", "deploy/yandex/check_telegram.py"):
                 require(
                     b"from family_api import Bot\n" in archive.read("family/app/" + file),

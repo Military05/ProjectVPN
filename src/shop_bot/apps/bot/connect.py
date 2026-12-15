@@ -1,8 +1,10 @@
 """Client-side setup guidance and a private, in-memory QR for the active account."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import urlencode
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -17,23 +19,15 @@ class Platform:
     install: str
     permission: str
     camera: bool = False
+    verified_version: str | None = None
+    verified_on: str | None = None
 
 
-PLATFORMS = {
-    "ios": Platform("iOS", "Выберите iOS на сайте Hiddify и установите приложение из App Store.",
-                    "При первом подключении разрешите добавление конфигурации VPN.", True),
-    "android": Platform("Android", "На сайте Hiddify выберите Android и перейдите в Google Play.",
-                        "Подтвердите системный запрос на подключение VPN.", True),
-    "windows": Platform("Windows", "На сайте Hiddify выберите Windows и установите сборку для вашего компьютера.",
-                        "Разрешите приложению настроить подключение, если система запросит подтверждение."),
-    "mac": Platform("macOS", "Выберите macOS и сборку для своего процессора. Установите приложение.",
-                    "Подтвердите добавление подключения, если macOS покажет запрос."),
-    "linux": Platform("Linux", "На сайте Hiddify выберите Linux и пакет для своего дистрибутива или AppImage.",
-                      "Разрешите создание подключения, если система запросит подтверждение."),
-}
-STAGES = {"install": "Установка", "import": "Импорт профиля", "connect": "Подключение", "update": "Обновление"}
-DOWNLOAD = "https://hiddify.com/"
-GUIDE = "https://hiddify.com/app/How-to-use-Hiddify-app/"
+CATALOG = json.loads(Path(__file__).with_name("connection_guide.json").read_text(encoding="utf-8"))
+PLATFORMS = {key: Platform(**data) for key, data in CATALOG["platforms"].items()}
+STAGES = {key: data["name"] for key, data in CATALOG["stages"].items()}
+DOWNLOAD = CATALOG["download"]
+GUIDE = CATALOG["manual"]
 QR_CAPTION = "Ваш QR-код подключения"
 
 

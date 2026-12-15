@@ -163,6 +163,13 @@ def selected(root):
             source = app / "vpn_bridge" / f"{module}.py"
             check(source.is_file())
             yield source
+        # Legacy private releases had only one guide in private.py.
+        devices = app / "vpn_bridge/devices.py"
+        catalog = app / "vpn_bridge/connection_guide.json"
+        if devices.exists() or catalog.exists():
+            check(devices.is_file() and catalog.is_file())
+            yield devices
+            yield catalog
     for name in ["requirements.txt", "grants.sql"]:
         yield app / name
     migrations = sorted((app / "migrations").glob("*.sql"))

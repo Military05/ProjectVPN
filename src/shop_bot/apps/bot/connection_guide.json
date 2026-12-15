@@ -1,0 +1,67 @@
+{
+  "application": "Hiddify",
+  "release_reference": "5.9.15",
+  "guide_reviewed_on": "2026-12-15",
+  "download": "https://hiddify.com/",
+  "manual": "https://hiddify.com/app/How-to-use-Hiddify-app/",
+  "platforms": {
+    "ios": {
+      "name": "iOS",
+      "install": "На сайте Hiddify выберите iOS и установите приложение из App Store.",
+      "permission": "При первом подключении разрешите добавление конфигурации VPN.",
+      "camera": true,
+      "verified_version": null,
+      "verified_on": null
+    },
+    "android": {
+      "name": "Android",
+      "install": "На сайте Hiddify выберите Android и перейдите в Google Play.",
+      "permission": "Подтвердите системный запрос на подключение VPN.",
+      "camera": true,
+      "verified_version": null,
+      "verified_on": null
+    },
+    "windows": {
+      "name": "Windows",
+      "install": "Скачайте установщик Hiddify для Windows с официального сайта.",
+      "permission": "Подтвердите системный запрос на настройку VPN.",
+      "camera": false,
+      "verified_version": null,
+      "verified_on": null
+    },
+    "mac": {
+      "name": "macOS",
+      "install": "На сайте Hiddify выберите macOS и сборку для своего процессора.",
+      "permission": "Разрешите настройку VPN в системном окне macOS.",
+      "camera": false,
+      "verified_version": null,
+      "verified_on": null
+    },
+    "linux": {
+      "name": "Linux",
+      "install": "На сайте Hiddify выберите пакет для своего дистрибутива или AppImage.",
+      "permission": "Подтвердите настройку VPN, если система запросит разрешение.",
+      "camera": false,
+      "verified_version": null,
+      "verified_on": null
+    }
+  },
+  "stages": {
+    "install": {
+      "name": "Установка",
+      "hint": "Убедитесь, что выбрали сборку для своей системы и процессора. Устанавливайте приложение из официального источника."
+    },
+    "import": {
+      "name": "Импорт профиля",
+      "hint": "Заново скопируйте ключ целиком, без пробелов и подписи. На телефоне можно отсканировать код с другого экрана."
+    },
+    "connect": {
+      "name": "Подключение",
+      "hint": "Проверьте, что выбран нужный профиль. Два VPN одновременно могут мешать друг другу. Проверьте подключение к интернету."
+    },
+    "update": {
+      "name": "Обновление",
+      "hint": "Импортируйте актуальный ключ как новый профиль. Проверьте его и только потом удалите старую запись."
+    }
+  }
+}

@@ -25,6 +25,8 @@ from lifecycle import sleep, tick
 from menu_cards import deliver_card, deliver_photo, deliver_text
 from shop_views import VPN_INACTIVE
 from storage import queue, row
+from vpn_bridge import devices
+
 
 MAX_ATTEMPTS = 10
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ PAIRS = {
     ("menu", "home"),
     ("payments", "support"),
     ("catalog", "catalog"),
+    ("vpn_choice", "vpn_choice"),
 }
 ACCENTS = {
     "add": "primary",
@@ -60,7 +63,10 @@ ACCENTS = {
 
 def private_rows(items):
     def kind(button):
-        return (button.callback_data or "news").partition(":")[0]
+        action = button.callback_data or "news"
+        if action.startswith(("ui2:guide:", "ui2:issue:", "ui2:topic:")):
+            return "vpn_choice"
+        return action.partition(":")[0]
 
     rows = []
     for item in items:
@@ -82,7 +88,9 @@ def markup(buttons, compact=False, channel_username=None, *, cover=None):
     vpn_preview = cover == "vpn" and any(data == VPN_INACTIVE for _, data in buttons)
     items = []
     for name, data in buttons:
-        if data == "news":
+        if cover == "vpn" and data in devices.URLS:
+            items.append(InlineKeyboardButton(text=name, url=devices.URLS[data]))
+        elif data == "news":
             if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", channel_username or ""):
                 items.append(
                     InlineKeyboardButton(
@@ -109,7 +117,7 @@ def markup(buttons, compact=False, channel_username=None, *, cover=None):
         return InlineKeyboardMarkup(inline_keyboard=[*grid, items[-3:-1], items[-1:]])
     if (
         compact
-        and items[0].callback_data.startswith("respond:")
+        and (items[0].callback_data or "").startswith("respond:")
         and any(button.callback_data == "defer" for button in items)
     ):
         return InlineKeyboardMarkup(

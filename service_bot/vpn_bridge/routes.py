@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from storage import menu_source, screen, select
 
-from . import cases, checkout, private, views
+from . import cases, checkout, devices, private, views
 from .client import Client, Rejected, Unavailable, enabled
 
 
@@ -30,12 +30,15 @@ async def start(db, cfg, event):
         return "Откройте /menu"
     if not event.edit_of:
         return "Откройте актуальное меню через /menu."
+    if event.action.startswith("ui2:send:"):
+        return await cases.contact(db, cfg, event.uid, event.action.removeprefix("ui2:send:"))
+    if event.action.startswith(("ui2:guide", "ui2:issue", "ui2:topic:")):
+        return Request(event, event.action)
     if cfg.vpn.mode == "private":
         if not private.active(cfg, event.uid) or event.action not in {
             "ui2:v",
             "ui2:key",
             "ui2:qr",
-            "ui2:guide",
         }:
             return "Откройте раздел VPN через /menu."
         return Request(event, event.action)
@@ -88,14 +91,16 @@ async def resolve(store, cfg, request):
     if not enabled(cfg, event.uid):
         return "Откройте /menu"
     try:
-        if cfg.vpn.mode == "private":
+        if action.startswith(("ui2:guide", "ui2:issue", "ui2:topic:")):
+            content = devices.page(action, cfg.vpn.mode == "private")
+            if content is None:
+                return "Выберите устройство или тему заново."
+        elif cfg.vpn.mode == "private":
             if not private.active(cfg, event.uid):
                 return "Нет доступа"
             if action in ("ui2:key", "ui2:qr") and event.edit_of:
                 return private.Delivery(event.uid, action.partition(":")[2])
-            if action == "ui2:guide":
-                content = private.guide()
-            elif action == "ui2:v":
+            if action == "ui2:v":
                 async with Client(cfg.vpn, event.uid) as api:
                     info = await api.get("family")
                     if info.get("slot") != cfg.vpn.members.index(event.uid) + 1:
@@ -110,7 +115,7 @@ async def resolve(store, cfg, request):
                 content = await read(api, cfg, action, event.update_id)
     except Rejected as exc:
         content = checkout.rejection(exc.code)
-    except (Unavailable, KeyError, TypeError, ValueError, AttributeError):
+    except (Unavailable, KeyError, TypeError, ValueError, AttributeError, OSError):
         content = views.unavailable(action)
     async with store.transaction() as db:
         if event.edit_of:

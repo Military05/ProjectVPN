@@ -1,1 +1,1 @@
-"""Private, opt-in adapter. Only the isolated four-buyer stand can enable it."""
+"""Opt-in VPN adapter for the training stand and the private administrator group."""

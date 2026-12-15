@@ -26,6 +26,7 @@ from storage import (
     screen,
     select,
 )
+from vpn_bridge import devices
 from vpn_bridge import routes as vpn
 
 
@@ -120,12 +121,16 @@ async def client_action(db, cfg, e):
         "Напишите вопрос или пришлите фото. Подпись по желанию. Ответим здесь же.\n"
         "Скройте на снимке пароли, коды и личные данные."
     )
+    choices = None
+    if service == "vpn" and vpn.enabled(cfg, uid) and not action.startswith("resume:"):
+        prompt, choices = devices.support_menu(ticket, cfg.vpn.mode == "private")
     if ticket:
         return await support.notify(
             db,
             cfg,
             ticket,
             prompt,
+            buttons=choices,
             cleanup_id=e.message_id
             if e.text and e.text.startswith("/start ")
             else None,
@@ -134,7 +139,7 @@ async def client_action(db, cfg, e):
         db,
         e,
         f"{cfg.names[service]} · Поддержка\n\n{prompt}",
-        [
+        choices or [
             ("‹ К сервису", f"menu:{service}"),
             ("Разделы", "home"),
         ],

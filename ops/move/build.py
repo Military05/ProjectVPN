@@ -203,6 +203,10 @@ def family_files(tree, family_wheels):
                 raise ValueError("Family Telegram import changed")
             data = data.replace(b"from aiogram import Bot\n", b"from family_api import Bot\n")
         result["family/app/" + name] = data
+    # The standalone Telegram process is not shipped with Family. Copy only its shared catalog.
+    result["family/app/vpn_bridge/connection_guide.json"] = tree[
+        "src/shop_bot/apps/bot/connection_guide.json"
+    ]
     web = ROOT / "service_bot/web/dist"
     for file in web.rglob("*"):
         rel = file.relative_to(web).as_posix()

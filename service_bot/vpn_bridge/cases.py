@@ -7,13 +7,41 @@ import support
 from lifecycle import sleep, tick
 from storage import row, select
 
-from . import views
+from . import devices, views
 from .client import Client, Rejected, Unavailable, enabled
 
 PRIVATE = re.compile(
     r"(?i)(?:[a-z][a-z0-9+.-]*://|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
     r"|\b[0-9]{6,12}:[\w-]{25,}|\b[a-zA-Z0-9_-]{32,}\b|(?:token|secret|password)\s*[=:])"
 )
+
+
+async def contact(db, cfg, uid, code):
+    """Send only an explicitly confirmed template into Family's existing support thread."""
+    if not enabled(cfg, uid):
+        return "Откройте /menu"
+    text = devices.description(code, cfg.vpn.mode == "private")
+    if not text:
+        return "Выберите тему заново."
+    ticket = await support.ensure_ticket(db, uid, "vpn")
+    tid = ticket["id"]
+    await select(db, uid, "vpn", "support")
+    # ensure_ticket holds the row lock. Reopening the same unanswered
+    # template should return the conversation, without a second staff card.
+    previous = await row(
+        db,
+        "SELECT body,from_staff FROM messages WHERE ticket=%s ORDER BY id DESC LIMIT 1",
+        tid,
+    )
+    if not previous or previous["from_staff"] or previous["body"] != text:
+        await support.record(db, ticket, uid, text)
+        await support.card(db, cfg, ticket, text)
+    await support.notify(
+        db,
+        cfg,
+        ticket,
+        f"Заявка №{tid}\n{text}\n\nОпишите, что произошло, в этом чате. {devices.WARNING}",
+    )
 
 
 @dataclass(frozen=True)

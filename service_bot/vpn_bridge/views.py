@@ -7,6 +7,7 @@ from shop_views import local_time
 
 HOME = ("‹ В Family", "home")
 HELP = ("Поддержка VPN", "support:vpn")
+CONNECT = ("Как подключиться", "ui2:guide")
 CABINET = ("Мой VPN", "ui2:v")
 ORDERS = ("Заказы VPN", "ui2:orders")
 PERIODS = ("Периоды", "ui2:periods")
@@ -87,7 +88,7 @@ def account(cfg, dashboard, orders, periods):
         f"Устройства · {devices if devices is not None else UNKNOWN}",
     ]
     primary = ("Продлить" if sub else "Выбрать тариф", "ui2:t")
-    actions = [primary, ORDERS, PERIODS, ("Обновить", "ui2:v"), HELP, HOME]
+    actions = [primary, ORDERS, PERIODS, CONNECT, ("Обновить", "ui2:v"), HELP, HOME]
     return "\n".join(lines), actions
 
 

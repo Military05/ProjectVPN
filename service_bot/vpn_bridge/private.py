@@ -23,7 +23,6 @@ from .client import Client, Rejected, Unavailable, enabled
 KEY_HEAD = "Ваш ключ подключения Family"
 QR_HEAD = "Ваш QR-код подключения Family"
 HIDE = "ui2:hide"
-CONNECT = ("Как подключиться", "ui2:guide")
 
 
 def active(cfg, uid):
@@ -67,33 +66,11 @@ def account(cfg, info):
     return "\n".join(lines), [
         ("Получить ключ", "ui2:key"),
         ("Показать QR-код", "ui2:qr"),
-        CONNECT,
+        views.CONNECT,
         ("Обновить", "ui2:v"),
         views.HELP,
         views.HOME,
     ]
-
-
-def guide():
-    return (
-        (
-            "Как подключить VPN\n\n"
-            "На этом устройстве\n"
-            "1. Нажмите «Получить ключ» и скопируйте его целиком.\n"
-            "2. В Happ или Hiddify добавьте профиль из буфера обмена.\n"
-            "3. Выберите Family NL и включите подключение.\n\n"
-            "На другом устройстве\n"
-            "Откройте QR-код здесь и отсканируйте его в приложении VPN на втором устройстве. "
-            "После импорта удалите сообщение с кодом. Сохраните прежний профиль до проверки нового."
-        ),
-        [
-            ("Получить ключ", "ui2:key"),
-            ("Показать QR-код", "ui2:qr"),
-            views.CABINET,
-            views.HELP,
-            views.HOME,
-        ],
-    )
 
 
 @dataclass(frozen=True, repr=False)

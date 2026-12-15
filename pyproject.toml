@@ -83,5 +83,6 @@ shop_bot = [
   "apps/api/static/admin/assets/*.css",
   "apps/api/static/admin/assets/*.js",
   "apps/bot/assets/*.jpg",
-  "apps/bot/assets/*.png"
+  "apps/bot/assets/*.png",
+  "apps/bot/connection_guide.json"
 ]

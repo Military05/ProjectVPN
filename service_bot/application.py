@@ -15,7 +15,6 @@ import shop_views
 import staff_controls
 import support
 import views
-from vpn_bridge import routes as vpn
 from config import Config
 from storage import (
     anchor,
@@ -27,6 +26,7 @@ from storage import (
     screen,
     select,
 )
+from vpn_bridge import routes as vpn
 
 
 @dataclass(frozen=True)

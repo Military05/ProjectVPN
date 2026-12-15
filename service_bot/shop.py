@@ -6,8 +6,8 @@ import re
 import order_history
 import orders
 import shop_views
-from vpn_bridge import routes as vpn
 from storage import delivered_button, row, rows, screen, select
+from vpn_bridge import routes as vpn
 
 ACTIONS = {
     "catalog",

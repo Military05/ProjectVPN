@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from shop_bot.application.use_cases.fulfillment import dispatch_window, issue_paid_periods, pending_access
+from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed, recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -122,6 +123,10 @@ class DispatchNodeTask:
             if early_result is not None:
                 return early_result
             assert task is not None
+            link(order_id=(task.payload.get("metadata") or {}).get("payment_order_id"),
+                 subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id)
+            if task.attempts:
+                effect("retry")
 
             if (task.operation is NodeTaskOperation.PROVISION_CLIENT and task.vpn_configuration_id
                     and task.subscription_id and task.vpn_generation):

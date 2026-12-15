@@ -12,6 +12,7 @@ from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.fulfillment import issue_paid_periods
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
+from shop_bot.core.telemetry import effect, link
 from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
 from shop_bot.domain.entities.payment import PaymentOrder
@@ -320,6 +321,8 @@ class PlanSwitch:
             plan["transition_id"], now=now, status="applied", target_subscription_id=target.id, checked_at=now,
         )
         await uow.finance.resolve(f"plan:{order.id}", now=now, reason="applied")
+        link(order_id=order.id, subscription_id=target.id)
+        effect("transition")
         await _audit(
             uow, order.id, "applied", plan["revision"], now, source=source.id, target=target.id, reused=bool(reuse),
         )

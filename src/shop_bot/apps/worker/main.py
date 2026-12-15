@@ -36,6 +36,8 @@ from shop_bot.application.job_names import JobName
 from shop_bot.application.operation_result import OperationResult, OperationState
 from shop_bot.bootstrap.container import build_container
 from shop_bot.core.config import get_settings
+from shop_bot.core.telemetry import worker_job
+from shop_bot.apps.worker import metrics
 from shop_bot.infrastructure.persistence.sqlalchemy.schema import assert_schema_at_head
 
 
@@ -48,6 +50,7 @@ async def startup(ctx: dict) -> None:
     ctx["container"] = await build_container(include_arq_pool=True, service_name="shopbot-worker")
     await assert_schema_at_head(ctx["container"].engine)
     ctx["startup_recovery"] = await run_startup_recovery(ctx["container"])
+    metrics.start(ctx)
 
 
 async def run_startup_recovery(
@@ -77,7 +80,10 @@ async def run_startup_recovery(
 
 
 async def shutdown(ctx: dict) -> None:
-    await ctx["container"].close()
+    try:
+        await metrics.stop(ctx)
+    finally:
+        await ctx["container"].close()
 
 
 def _legacy_response(job: JobName, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -87,16 +93,19 @@ def _legacy_response(job: JobName, payload: Mapping[str, Any]) -> dict[str, Any]
     return result.as_legacy()
 
 
+@worker_job
 async def process_payment_event_job(ctx: dict, payment_event_id: int) -> dict:
     response = await process_payment_event(ctx["container"], payment_event_id=payment_event_id)
     return _legacy_response(JobName.PROCESS_PAYMENT_EVENT, response)
 
 
+@worker_job
 async def provision_subscription_job(ctx: dict, subscription_id: int) -> dict:
     response = await provision_vpn_configuration(ctx["container"], subscription_id=subscription_id)
     return _legacy_response(JobName.PROVISION_SUBSCRIPTION, response)
 
 
+@worker_job
 async def revoke_vpn_configuration_job(
     ctx: dict, vpn_configuration_id: int, reason: str = "expiration"
 ) -> dict:
@@ -108,27 +117,33 @@ async def revoke_vpn_configuration_job(
     return _legacy_response(JobName.REVOKE_VPN_CONFIGURATION, response)
 
 
+@worker_job
 async def dispatch_vpn_expiry_job(ctx: dict, task_id: int) -> dict:
     response = await dispatch_vpn_expiry(ctx["container"], task_id=task_id)
     return _legacy_response(JobName.DISPATCH_VPN_EXPIRY, response)
 
 
+@worker_job
 async def reconcile_vpn_expiry_job(ctx: dict) -> dict:
     return await ctx["container"].applications.reconcile_vpn_expiry.execute()
 
 
+@worker_job
 async def retire_vpn_expiry_journal_job(ctx: dict) -> dict:
     return await ctx["container"].applications.retire_node_journal_records.execute(expiry=True)
 
 
+@worker_job
 async def dispatch_due_vpn_expiry_job(ctx: dict) -> dict:
     return dict(await dispatch_due_vpn_expiry(ctx["container"]))
 
 
+@worker_job
 async def recover_stale_vpn_expiry_job(ctx: dict) -> dict:
     return dict(await recover_stale_vpn_expiry(ctx["container"]))
 
 
+@worker_job
 async def dispatch_node_task_job(ctx: dict, node_task_id: int) -> dict:
     response = await dispatch_node_task(ctx["container"], node_task_id=node_task_id)
     if response.get("status") in {"revoked", "not_found_treated_as_success", "reselect"}:
@@ -136,19 +151,23 @@ async def dispatch_node_task_job(ctx: dict, node_task_id: int) -> dict:
     return _legacy_response(JobName.DISPATCH_NODE_TASK, response)
 
 
+@worker_job
 async def dispatch_panel_provision_task_job(ctx: dict, panel_task_id: int) -> dict:
     response = await dispatch_panel_provision_task(ctx["container"], panel_task_id=panel_task_id)
     return _legacy_response(JobName.DISPATCH_PANEL_PROVISION_TASK, response)
 
 
+@worker_job
 async def dispatch_due_panel_provision_tasks_job(ctx: dict) -> dict:
     return dict(await dispatch_due_panel_provision_tasks(ctx["container"]))
 
 
+@worker_job
 async def recover_stale_panel_provision_tasks_job(ctx: dict) -> dict:
     return dict(await recover_stale_panel_provision_tasks(ctx["container"]))
 
 
+@worker_job
 async def dispatch_panel_revoke_task_job(ctx: dict, panel_revoke_task_id: int) -> dict:
     response = await dispatch_panel_revoke_task(
         ctx["container"], panel_revoke_task_id=panel_revoke_task_id
@@ -158,48 +177,58 @@ async def dispatch_panel_revoke_task_job(ctx: dict, panel_revoke_task_id: int) -
     return _legacy_response(JobName.DISPATCH_PANEL_REVOKE_TASK, response)
 
 
+@worker_job
 async def dispatch_due_panel_revoke_tasks_job(ctx: dict) -> dict:
     return dict(await dispatch_due_panel_revoke_tasks(ctx["container"]))
 
 
+@worker_job
 async def recover_stale_panel_revoke_tasks_job(ctx: dict) -> dict:
     return dict(await recover_stale_panel_revoke_tasks(ctx["container"]))
 
 
+@worker_job
 async def dispatch_due_node_tasks_job(ctx: dict) -> dict:
     return dict(await dispatch_due_node_tasks(ctx["container"]))
 
 
+@worker_job
 async def recover_stale_node_tasks_job(ctx: dict) -> dict:
     return dict(await recover_stale_node_tasks(ctx["container"]))
 
 
+@worker_job
 async def sync_node_status_job(ctx: dict, node_id: int | None = None) -> dict:
     return dict(await sync_node_status(ctx["container"], node_id=node_id))
 
 
+@worker_job
 async def sync_expired_subscriptions_job(ctx: dict) -> dict:
     """Compatibility entrypoint for already queued pre-CHANGE-05 jobs."""
 
     return dict(await sync_expired_subscriptions(ctx["container"]))
 
 
+@worker_job
 async def reconcile_subscriptions_job(ctx: dict) -> dict:
     return dict(await reconcile_subscriptions(ctx["container"]))
 
 
+@worker_job
 async def publish_outbox_job(ctx: dict) -> dict:
     """Compatibility tombstone; it must never touch PostgreSQL state."""
 
     return dict(await publish_outbox_events(ctx["container"]))
 
 
+@worker_job
 async def capacity_job(ctx: dict) -> dict:
     container = ctx["container"]
     control = container.applications.capacity_control
     changes = await container.applications.plan_switch.run_due()
     counts = await control.run_due()
     counts.update({f"plans_{key}": value for key, value in changes.items()})
+    await metrics.snapshot(container)
     if control.notifications:
         from shop_bot.apps.worker.capacity_notices import send_capacity_notices
 
@@ -216,22 +245,27 @@ async def _wake_waiting(ctx: dict) -> None:
             logger.warning("capacity_wakeup_deferred error=%s", type(exc).__name__)
 
 
+@worker_job
 async def review_finance_job(ctx: dict) -> dict:
     return await ctx["container"].applications.finance_review.run_due()
 
 
+@worker_job
 async def scan_refunds_job(ctx: dict) -> dict:
     return await ctx["container"].applications.scan_refunds.execute()
 
 
+@worker_job
 async def reconcile_payments_job(ctx: dict, order_id: int | None = None) -> dict:
     return await ctx["container"].applications.reconcile_payments.execute(order_id=order_id)
 
 
+@worker_job
 async def recover_payment_events_job(ctx: dict) -> dict:
     return dict(await recover_payment_events(ctx["container"]))
 
 
+@worker_job
 async def retire_node_journal_records_job(ctx: dict) -> dict:
     return dict(await retire_node_journal_records(ctx["container"]))
 

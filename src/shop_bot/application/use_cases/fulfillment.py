@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from shop_bot.core.telemetry import effect, link
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
 from shop_bot.domain.entities.payment import PaymentOrder
 from shop_bot.domain.entities.subscription import Subscription
@@ -41,6 +42,12 @@ async def issue_paid_periods(
             now=start, period_days=row["requested_period_days"], last_period=last, payment_order_id=oid,
         )
         await uow.subscriptions.add_period_entity(period)
+        link(order_id=oid, period_id=period.id, subscription_id=subscription.id, configuration_id=configuration_id)
+        started = row.get("delivery_due_at") or row["paid_at"]
+        if row.get("purchase_kind") == "renewal":
+            effect("renewal")
+        else:
+            effect("issued", wait_seconds=(start - started).total_seconds())
         await uow.capacity.amend(
             oid, now=now, status="ready", ready_at=start, ready_source=source if known else "first_confirmed",
         )
@@ -114,6 +121,8 @@ async def accept_paid_order(uow: UnitOfWork, order: PaymentOrder, now: datetime)
         )
     else:
         await uow.capacity.amend(oid, now=now, paid_at=now, status="paid_waiting", subscription_id=sid)
+        link(order_id=oid, subscription_id=sid)
+        effect("delivery_waiting")
     return sid
 
 
@@ -164,6 +173,8 @@ async def dispatch_window(
     if not subscription or str(subscription.status) != "active":
         return False, None
     rows = await pending_access(uow, subscription_id, lock=True)
+    link(subscription_id=subscription_id, configuration_id=configuration_id,
+         order_id=next((r["payment_order_id"] for r in rows if r["vpn_configuration_id"] == configuration_id), None))
     profile = await uow.vpn.get_entity(configuration_id, for_update=True)
     if (profile is None or profile.subscription_id != subscription_id or profile.generation != generation
             or profile.status != "provisioning" or profile.desired_state != "active"):

@@ -7,6 +7,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from shop_bot.application.use_cases.capacity import Capacity
+from shop_bot.core.telemetry import current_order, link
 from shop_bot.application.use_cases.fulfillment import issue_paid_periods, pending_access
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from shop_bot.application.delivery import notify_committed
@@ -115,6 +116,8 @@ class ProvisionVpn:
             now = self.clock()
             period = await uow.subscriptions.get_current_period_entity(subscription_id, now)
             pending = await pending_access(uow, subscription_id, lock=True)
+            link(subscription_id=subscription_id, period_id=period.id if period else None,
+                 order_id=pending[0]["payment_order_id"] if pending else period.payment_order_id if period else None)
             if pending and await uow.capacity.old_profile_live(subscription_id):
                 for item in pending:
                     await uow.capacity.amend(item["payment_order_id"], now=now, last_attempt_at=now)
@@ -489,6 +492,7 @@ class ProvisionVpn:
             "metadata": {
                 "vpn_configuration_id": configuration.id,
                 "vpn_generation": configuration.generation,
+                **({"payment_order_id": current_order()} if current_order() else {}),
             },
         }
         return await uow.nodes.add_task_entity(

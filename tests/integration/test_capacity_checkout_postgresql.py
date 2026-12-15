@@ -295,3 +295,77 @@ async def test_location_switch_rejects_repriced_invoice_and_waits_for_confirmed_
     await dispatch.execute(panel_task_id=replacement["panel_task_id"])
     assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1
     assert await store.scalar("SELECT server_endpoint_id FROM vpn_configurations WHERE status='active'") == 2
+
+
+async def test_order_trace_survives_agent_handoff_without_customer_data_or_secret_labels(store, tmp_path, monkeypatch):
+    import json
+    import socket
+
+    import httpx
+
+    from shop_bot.apps.node_agent import main as agent
+    from shop_bot.apps.worker import main as worker
+    from shop_bot.core.telemetry import history, observe
+    from shop_bot.infrastructure.nodes.auth import build_signed_headers, json_bytes
+
+    secret = uuid4().hex
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    settings = Settings(
+        _env_file=None, ops_enabled=True, ops_log_path=str(tmp_path / "ops.sqlite3"),
+        ops_worker_metrics_port=port, node_agent_idempotency_db_path=str(tmp_path / "agent.sqlite3"),
+        node_agent_node_key="fixture", node_agent_key_id="fixture", node_agent_shared_secret=secret,
+    )
+    monkeypatch.setattr(agent, "get_settings", lambda: settings)
+    app = agent.create_app()
+    container = SimpleNamespace(applications=store.apps, settings=settings, uow=store.uow)
+    ctx = {"container": container}
+    async with store.uow() as uow:
+        await uow.nodes.create_node(node_key="fixture", display_name="Test", api_base_url="https://agent.invalid")
+        await uow.nodes.create_credential(node_id=1, key_id="fixture", shared_secret=secret)
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443, node_id=1, local_inbound_id="1")
+        await uow.connection.execute(text("""
+            UPDATE node_status SET health_status='online', active_clients=0, max_clients=1, last_checked_at=:now
+        """), {"now": store.clock()})
+    async with observe(settings, "api", "checkout"):
+        order = await store.buy()
+    async with observe(settings, "worker", "process_payment_event"):
+        paid = await store.event(order)
+    queued = await worker.provision_subscription_job(ctx, paid["subscription_id"])
+    path = "/agent/clients/provision"
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agent.invalid",
+    ) as client:
+        async def send(*, node, credential, payload, idempotency_key):
+            body = json_bytes(payload)
+            headers = build_signed_headers(
+                node_id="fixture", key_id="fixture", secret=secret, method="POST",
+                path=path, body=body, idempotency_key=idempotency_key,
+            )
+            headers["Content-Type"] = "application/json"
+            response = await client.post(path, headers=headers, content=body)
+            response.raise_for_status()
+            return response.json()
+
+        dispatch = store.apps.dispatch_node_task
+        dispatch.node_gateway = SimpleNamespace(provision_client=send)
+        await worker.dispatch_node_task_job(ctx, queued["node_task_id"])
+        await worker.metrics.snapshot(container)
+        agent_metrics = (await client.get("/metrics")).text
+        worker.metrics.start(ctx)
+        try:
+            async with httpx.AsyncClient(trust_env=False) as monitor:
+                metrics = (await monitor.get(f"http://127.0.0.1:{port}/metrics")).text
+        finally:
+            await worker.metrics.stop(ctx)
+    assert 'component="agent",operation="provision",result="ok"' in agent_metrics
+    assert "projectvpn_waiting_orders 0.0" in metrics
+    assert 'kind="issued"' in metrics
+    rows = (await history(settings, order["payment_order_id"]))["records"]
+    assert {row["component"] for row in rows} == {"api", "agent", "worker"}
+    assert any(row.get("period_id") == 1 and row.get("configuration_id") == 1 for row in rows)
+    private = await store.scalar("SELECT client_uuid::text FROM vpn_configurations")
+    exposure = json.dumps(rows) + metrics + agent_metrics
+    assert secret not in exposure and private not in exposure and order["provider_payment_id"] not in exposure
+    assert all(f"{label}=" not in metrics for label in ("order_id", "client_uuid", "user_id", "event_id"))

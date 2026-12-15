@@ -320,3 +320,17 @@ class CapacityRepository:
         ).values(subscription_id=target).returning(profiles.c.vpn_configuration_id))
         if result.scalar_one_or_none() is None:
             raise RuntimeError("The original profile changed while switching plans")
+
+    async def operating_health(self, now: datetime) -> Row:
+        return (await self.connection.execute(text("""
+            SELECT
+              (SELECT count(*) FROM vpn_expiry_states WHERE status='mismatch') AS expiry_mismatches,
+              (SELECT count(*) FROM access_fulfillments WHERE status IN ('paid_waiting','issuing')) AS waiting,
+              (SELECT coalesce(max(extract(epoch FROM (CAST(:now AS timestamptz)-coalesce(delivery_due_at,paid_at)))),0)
+                 FROM access_fulfillments WHERE status IN ('paid_waiting','issuing')) AS oldest,
+              (SELECT count(*) FROM payment_events WHERE event_type='refund.succeeded'
+                 AND status IN ('received','processing','failed') AND received_at < CAST(:now AS timestamptz) - interval '5 minutes')
+                 AS stalled_refunds,
+              (SELECT count(*) FROM payment_cases WHERE status<>'closed' AND due_at <= :now) AS overdue_cases,
+              (SELECT count(*) FROM capacity_notices WHERE status='uncertain') AS uncertain_notices
+        """), {"now": now})).mappings().one()

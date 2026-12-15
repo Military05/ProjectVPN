@@ -3,12 +3,13 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.apps.api.pagination import set_pagination_headers
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_admin_token
+from shop_bot.core.telemetry import history
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
     PaymentCaseAction, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
@@ -102,6 +103,13 @@ async def list_vpn_configurations(
     rows = await container.applications.admin.list_vpn_configurations(limit=limit + 1, offset=offset)
     set_pagination_headers(response, limit=limit, offset=offset, has_more=len(rows) > limit)
     return rows[:limit]
+
+
+@router.get("/payment-orders/{payment_order_id}/operations")
+async def order_operations(
+    payment_order_id: int = Path(gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await history(container.settings, payment_order_id)
 
 
 @router.get("/payment-orders")

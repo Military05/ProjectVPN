@@ -6,6 +6,7 @@ from typing import Callable, Literal
 from uuid import UUID, uuid4
 
 from shop_bot.application.use_cases.fulfillment import dispatch_window, issue_paid_periods, pending_access
+from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -100,6 +101,9 @@ class DispatchPanelProvisionTask:
                 return {"status": str(task.status), "panel_task_id": panel_task_id}
             if not task.can_dispatch(now):
                 return {"status": str(task.status), "panel_task_id": panel_task_id}
+            link(subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id)
+            if task.attempts:
+                effect("retry")
             if not task.compensation_required:
                 valid, expires = await dispatch_window(
                     uow, subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id,

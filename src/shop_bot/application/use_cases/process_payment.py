@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from shop_bot.application.use_cases.fulfillment import accept_paid_order, cancel_delivery, pending_access
+from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
@@ -50,7 +51,9 @@ class ProcessPayment:
             event = await uow.payments.get_event_entity(payment_event_id, for_update=True)
             if event is None:
                 return {"status": "missing"}
+            link(event_id=event.id, order_id=event.payment_order_id)
             if event.status in {PaymentEventStatus.PROCESSED, PaymentEventStatus.IGNORED}:
+                effect("duplicate")
                 return {"status": str(event.status)}
 
             if event.status == PaymentEventStatus.FAILED:
@@ -72,6 +75,7 @@ class ProcessPayment:
                 event.payment_order_id, event.payment_attempt_id = linked.payment_order_id, linked.id
                 await uow.finance.resolve(f"unknown_attempt:{event.id}", now=now, reason="attempt_linked")
 
+            link(order_id=event.payment_order_id)
             if event.event_type == "refund.succeeded":
                 refund_result = await self._process_refund(uow, event=event, now=now)
                 revoke_vpn_configuration_id = refund_result.pop("revoke_vpn_configuration_id", None)
@@ -149,7 +153,10 @@ class ProcessPayment:
         elif matched:
             await uow.finance.resolve(f"refund_request:{matched}", now=now, reason="refund_verified")
         if ledger == LedgerResult.DUPLICATE:
+            effect("duplicate")
             return await self._ignore_event(uow, event, now)
+        link(order_id=order.id)
+        effect("refund")
         cumulative = await self._refunded(uow, order, attempt)
         if cumulative > order.amount.minor:
             await self._report(uow, event, now, "refund_excess", ["amount_minor"])
@@ -312,6 +319,7 @@ class ProcessPayment:
         now: datetime,
         reason: str,
     ) -> dict[str, str]:
+        effect("payment_rejected")
         await ProcessPayment._report(uow, event, now, "settlement_mismatch", reason.split(", "))
         event.fail(now, reason)
         await uow.payments.save_event_entity(event)
@@ -351,7 +359,9 @@ class ProcessPayment:
         if ledger == LedgerResult.CONFLICT:
             return await self._reject_paid_event(uow, event, now, "provider_payment_id")
         await uow.finance.resolve(f"check:{order.id}", now=now, reason="payment_verified")
+        link(order_id=order.id)
         if ledger == LedgerResult.DUPLICATE:
+            effect("duplicate")
             event.mark_processed(now)
             await uow.payments.save_event_entity(event)
             return {"status": "processed"}
@@ -365,6 +375,7 @@ class ProcessPayment:
                 await self._report(uow, event, now, "extra_payment", ["provider_payment_id"])
         else:
             await uow.payments.save_order_entity(order)
+            effect("payment")
             if refunded >= order.amount.minor:
                 if "capacity" in order.metadata:
                     if order.metadata["capacity"].get("transition_id"):
@@ -389,6 +400,8 @@ class ProcessPayment:
                 if activation.subscription.id is None or activation.period.id is None:
                     raise RuntimeError("Subscription activation was not persisted")
                 subscription_id = activation.subscription.id
+                link(period_id=activation.period.id, subscription_id=subscription_id)
+                effect("issued" if activation.created_new_subscription else "renewal")
                 await self._emit_subscription_activated(uow, activation)
 
         event.mark_processed(now)

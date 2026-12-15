@@ -10,6 +10,7 @@ from shop_bot.apps.node_agent.routes import router
 from shop_bot.apps.node_agent.runtime import build_runtime
 from shop_bot.core.config import get_settings
 from shop_bot.core.logging import configure_logging
+from shop_bot.core.telemetry import OperationMiddleware
 from shop_bot.core.observability import instrument_fastapi, setup_sentry, setup_tracing
 from shop_bot.infrastructure.nodes.auth import InMemoryNonceStore
 from shop_bot.infrastructure.nodes.idempotency import NodeOperationJournal
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
         default_response_class=ORJSONResponse,
         lifespan=lifespan,
     )
+    app.add_middleware(OperationMiddleware)
     instrument_fastapi(app)
     app.include_router(router)
     return app

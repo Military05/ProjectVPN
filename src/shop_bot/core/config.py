@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     debug: bool = False
     service_mode: Literal["api", "bot", "worker", "node_agent"] = "api"
     log_level: str = "INFO"
+    ops_enabled: bool = False
+    ops_revision: str = Field(default="local", pattern=r"^[a-zA-Z0-9._-]{1,48}$")
+    ops_log_path: str = ""
+    ops_retention_days: int = Field(default=14, ge=1, le=90)
+    ops_worker_metrics_host: str = "127.0.0.1"
+    ops_worker_metrics_port: int = Field(default=9108, ge=0, le=65535)
     host: str = "0.0.0.0"
     port: int = 8080
 

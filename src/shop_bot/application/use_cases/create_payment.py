@@ -6,6 +6,7 @@ from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from shop_bot.application.use_cases.capacity import Capacity
+from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, PaymentGatewayRegistry, UnitOfWorkFactory
@@ -56,7 +57,9 @@ class CreatePayment:
             name_or_nick=name_or_nick,
             server_id=server_id, transition_id=transition_id,
         )
+        link(order_id=prepared.order.id)
         if not prepared.owns_creation_claim:
+            effect("duplicate")
             return self._response(prepared.order, prepared.tariff_name, prepared.attempt)
 
         attempt = await self.send_claim(prepared)

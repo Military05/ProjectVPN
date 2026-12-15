@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from collections.abc import Callable, Mapping
@@ -54,6 +55,9 @@ class IngestWebhook:
                 processed_at=now,
             )
 
+        link(event_id=event_id)
+        if not inserted:
+            effect("duplicate")
         await notify_committed(self.job_queue, JobName.PROCESS_PAYMENT_EVENT, event_id)
         return {
             "duplicate": not inserted,

@@ -389,6 +389,7 @@
       capacitySales: () => openCapacityAction(Number(id)),
       compensate: () => openCapacityAction(null),
       recordRefund: () => openRefundForm(Number(id)),
+      orderOperations: () => openOrderOperations(Number(id)),
       provision: () => provisionSubscription(Number(id)),
       checkExpiry: () => openExpiryDialog(Number(id), "check"),
       retryExpiry: () => openExpiryDialog(Number(id), "retry"),
@@ -835,6 +836,47 @@
     return Array.from(totals, ([currency, minor]) => formatMoney(minor, currency)).join(" · ") || "—";
   }
 
+  async function openOrderOperations(id) {
+    const token = state.token;
+    if (!token || !Number.isSafeInteger(id) || id < 1) return;
+    try {
+      const result = await apiRequest(`/admin/payment-orders/${id}/operations`);
+      if (state.token !== token) return;
+      const names = {
+        checkout: "Создание счёта", payment: "Оплата", refund: "Возврат", webhook: "Входящее событие",
+        issued: "Доступ выдан", renewal: "Продление", duplicate: "Повтор", delivery_waiting: "Ожидание выдачи",
+        transition: "Смена тарифа", provision: "Создание профиля", revoke: "Отключение профиля",
+        process_payment_event: "Обработка оплаты", provision_subscription: "Назначение узла",
+        dispatch_panel_provision_task: "Выдача в панели", dispatch_node_task: "Задание агента",
+        reservation_rejected: "Нет свободного места", retry: "Повторная попытка", payment_rejected: "Расхождение",
+        ok: "Выполнено", waiting: "В очереди", rejected: "Отказ", skipped: "Пропущено", error: "Ошибка",
+      };
+      const rows = result.records.map((row) => {
+        const ids = [["event_id","Событие"],["period_id","Период"],["subscription_id","Подписка"],
+          ["configuration_id","Профиль"],["node_task_id","Узел, задание"],["panel_task_id","Панель, задание"],
+          ["expiry_task_id","Срок, задание"]].filter(([key]) => row[key]).map(([key,label]) => `${label} №${row[key]}`);
+        const title = names[row.effect] || names[row.operation] || row.operation;
+        const trace = row.trace_id ? `<p class="muted">Trace ID · <code>${escapeHtml(row.trace_id)}</code></p>` : "";
+        return `<article class="card stack-sm">
+          <div class="card-header"><strong>${escapeHtml(title)}</strong>
+            <span class="badge badge-${row.result === "error" ? "danger" : row.result === "ok" ? "success" : "warning"}">${escapeHtml(names[row.result] || row.result)}</span>
+          </div>
+          <p>${escapeHtml(new Date(row.at * 1000).toLocaleString("ru-RU"))} · ${Number(row.elapsed_ms)} мс · ${escapeHtml(row.component)} · ${escapeHtml(row.revision)}</p>
+          <p class="muted">${escapeHtml(ids.join(" · "))}</p>${trace}
+        </article>`;
+      });
+      const missing = result.available ? "За выбранный срок событий нет." : "Журнал операций выключен или временно недоступен.";
+      openDialog({
+        title: `Путь заказа №${id}`,
+        subtitle: result.available ? `Последние 200 записей за ${result.retention_days} дн.` : "Журнал операций",
+        body: rows.length ? `<div class="stack">${rows.join("")}</div>` : alertBox("info", "Нет записей", missing),
+        footer: `<button type="button" class="btn btn-primary" data-dialog-close>Закрыть</button>`,
+      });
+    } catch (error) {
+      if (state.token === token) showToast("danger", "Не удалось получить историю заказа", humanizeError(error));
+    }
+  }
+
   function paymentActions(row) {
     const id = Number(row.payment_order_id);
     if (!isPaidOrder(row)) {
@@ -1267,7 +1309,10 @@
           { label: "Сумма", render: (row) => titleCell(formatMoney(row.amount_minor, row.currency), `${row.requested_period_days || "?"} дн.`) },
           { label: "Статус", render: (row) => badge(row.status) },
           { label: "Создан", render: (row) => formatDateTime(row.created_at) },
-          { label: "Действия", render: paymentActions },
+          { label: "Действия", render: (row) => `<div class="stack-sm">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="orderOperations" data-id="${Number(row.payment_order_id)}">Путь заказа</button>
+            ${paymentActions(row)}
+          </div>` },
         ],
       })}
     `;

@@ -7,6 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from shop_bot.core.telemetry import effect, link, set_result
 from shop_bot.domain.entities.node import PROVISION_SUCCESS_STATUSES, REVOKE_SUCCESS_STATUSES
 from shop_bot.domain.errors import DomainValidationError
 from shop_bot.domain.vpn.expiry import ExpiryClient, ExpiryFailure, ExpiryIssue, UpdateClient
@@ -159,6 +160,8 @@ async def _execute_operation(
             detail="Signed idempotency key does not match request body",
         )
 
+    metadata = payload.get("metadata") or {}
+    link(order_id=metadata.get("payment_order_id"), configuration_id=metadata.get("vpn_configuration_id"))
     raw_body = await request.body()
     request_hash = sha256(
         request.method.upper().encode("utf-8")
@@ -186,6 +189,7 @@ async def _execute_operation(
             detail="Operation with this idempotency key is already in progress",
         )
     if claim.kind is JournalClaimKind.REPLAY:
+        effect("duplicate")
         return AgentOperationResponse.model_validate(claim.response or {})
     if claim.owner_token is None:
         raise RuntimeError("Journal owner claim is missing owner token")
@@ -212,6 +216,7 @@ async def _execute_operation(
         response_payload = response.model_dump(mode="json")
 
         if response.status not in success_statuses:
+            set_result("error")
             await journal.mark_retryable(
                 idempotency_key=verified.idempotency_key,
                 owner_token=owner_token,

@@ -238,6 +238,10 @@ class NodeApiClient:
         )
         if body:
             headers["Content-Type"] = "application/json"
+        if getattr(self._settings, "ops_enabled", False) is True:
+            from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+            TraceContextTextMapPropagator().inject(headers)
         verify = self._settings.node_http_verify_tls
         async with httpx.AsyncClient(
             base_url=str(node["api_base_url"]).rstrip("/"),

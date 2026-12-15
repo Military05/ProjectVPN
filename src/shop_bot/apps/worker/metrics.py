@@ -57,6 +57,8 @@ async def snapshot(container: Any) -> None:
             stock = await control.overview()
             async with container.uow() as uow:
                 stats = await uow.capacity.operating_health(stock["as_of"])
+                message_counts = (await uow.notifications.counts()
+                                  if container.settings.customer_messages_enabled else {})
         items = stock["pools"]
         control_enabled.set(int(stock["enabled"] and not stock["sales_paused"]))
         for key in ("free", "occupied", "held"):
@@ -70,7 +72,7 @@ async def snapshot(container: Any) -> None:
         oldest.set(max(0, stats["oldest"]))
         mismatches.set(stats["expiry_mismatches"])
         refunds.set(stats["stalled_refunds"])
-        notices.set(stats["uncertain_notices"])
+        notices.set(message_counts.get("uncertain", 0) if container.settings.customer_messages_enabled else stats["uncertain_notices"])
         overdue.set(stats["overdue_cases"])
         snapshot_time.set_to_current_time()
     except Exception as exc:

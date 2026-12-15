@@ -44,6 +44,7 @@ from shop_bot.apps.bot.keyboards import (
     tariffs_keyboard,
 )
 from shop_bot.apps.bot.payment_views import history_view, order_view, retry_view
+from shop_bot.apps.bot.notification_views import notification_view, notifications_entry, preference_change
 from shop_bot.apps.bot.order_flow import OrderFlow, TariffUnavailableError
 from shop_bot.infrastructure.redis.dedup import RedisDeduplicator
 from shop_bot.schemas.bot import BotCreateOrderResponse, BotDashboardResponse, TariffResponse
@@ -222,6 +223,7 @@ class TelegramBotController:
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:watch:"))
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:dc:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
+        router.callback_query.register(self.message_settings, F.data.startswith("ui2:msg:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:orders:"))
@@ -522,6 +524,22 @@ class TelegramBotController:
         tariff_id, intent_id = parsed
         await self._create_order(callback, tariff_id=tariff_id, intent_id=intent_id)
 
+    async def message_settings(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        if getattr(self._backend, "messages_enabled", False) is not True:
+            await self._home_from_callback(callback)
+            return
+        action = (callback.data or "").removeprefix("ui2:msg:")
+        try:
+            changes = preference_change(action)
+            prefs = await self._backend.notifications(callback.from_user.id, changes)
+            body, markup = notification_view(prefs, action)
+        except (ValueError, httpx.HTTPError):
+            body = "Не удалось обновить настройки. Откройте их ещё раз, чтобы увидеть текущее состояние."
+            markup = notifications_entry(home_only_keyboard())
+        await self._presenter.render_callback(callback, body, reply_markup=markup, preserve_source=_is_artifact_source(callback))
+
     async def payment_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
             return
@@ -604,6 +622,8 @@ class TelegramBotController:
             )
             return
         text, keyboard = _home_screen(dashboard)
+        if getattr(self._backend, "messages_enabled", False) is True:
+            keyboard = notifications_entry(keyboard)
         await self._presenter.replace_message(target, text, reply_markup=keyboard)
 
     async def _home_from_callback(self, callback: CallbackQuery) -> None:
@@ -626,6 +646,8 @@ class TelegramBotController:
             )
             return
         text, keyboard = _home_screen(dashboard)
+        if getattr(self._backend, "messages_enabled", False) is True:
+            keyboard = notifications_entry(keyboard)
         await self._presenter.replace_message(target, text, reply_markup=keyboard)
 
     async def _tariffs_from_message(self, message: Message) -> None:

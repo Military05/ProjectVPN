@@ -211,7 +211,7 @@ class CapacityControl:
             )
         return {"subscribed": True}
 
-    async def _notice_ready(self, uow: UnitOfWork, row: Row, now: datetime) -> str:
+    async def notice_ready(self, uow: UnitOfWork, row: Row, now: datetime) -> str:
         if not str(row["telegram_id"] or "").isdecimal():
             return "suppressed"
         if row["kind"] == "seat":
@@ -247,7 +247,7 @@ class CapacityControl:
                 row = await uow.capacity.next_notice(now)
                 if row is None:
                     break
-                state = await self._notice_ready(uow, row, now)
+                state = await self.notice_ready(uow, row, now)
                 await uow.capacity.amend_notice(
                     row["notice_id"], status=state, check_after=now + timedelta(minutes=1),
                     claimed_at=now if state == "sending" else None,

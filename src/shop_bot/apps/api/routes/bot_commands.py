@@ -10,7 +10,7 @@ from shop_bot.application.commands.register_bot_user import register_bot_user
 from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_internal_api_key
 from shop_bot.schemas.bot import (
-    BotCheckOrderRequest, BotDeliveryChoice, BotSeatNotice,
+    BotCheckOrderRequest, BotDeliveryChoice, BotSeatNotice, NotificationSettings, NotificationUpdate,
     BotOrderStatus,
     BotCreateOrderRequest,
     BotCreateOrderResponse,
@@ -19,6 +19,15 @@ from shop_bot.schemas.bot import (
 )
 
 router = APIRouter(prefix="/bot", tags=["bot-command"], dependencies=[Depends(require_internal_api_key)])
+
+
+@router.post("/notifications", response_model=NotificationSettings)
+async def set_notifications(
+    payload: NotificationUpdate, container: ServiceContainer = Depends(get_container),
+) -> NotificationSettings:
+    changes = payload.model_dump(exclude_none=True, exclude={"telegram_id"})
+    result = await container.applications.notifications.settings(payload.telegram_id, changes)
+    return NotificationSettings.model_validate(result)
 
 
 @router.post("/register", response_model=BotUserResponse)

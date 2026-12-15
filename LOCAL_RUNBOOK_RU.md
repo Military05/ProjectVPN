@@ -1,6 +1,6 @@
 # Локальный запуск и полная проверка ProjectVPN
 
-Инструкция охватывает CAP-01–03, PLAN-01 и локальные работы OPS-01–06 на схеме `20261212_0022`. Она подходит для Linux Mint,
+Инструкция охватывает CAP-01–03, PLAN-01, OPS-01–06 и уведомления MSG-01–02 на схеме `20261215_0023`. Она подходит для Linux Mint,
 Ubuntu и другого Linux с Docker Compose v2.
 
 [Готовность к пилоту и внешние интеграции](docs/ops/PILOT_RU.md).
@@ -200,7 +200,7 @@ docker compose exec -T redis redis-cli ping
 Ожидается:
 
 ```text
-20261212_0022
+20261215_0023
 PONG
 ```
 
@@ -406,7 +406,7 @@ unset PROJECTVPN_MIGRATION_0010_TEST_DATABASE_URL PROJECTVPN_CLEAN_TEST_DATABASE
 
 1. Сохраните копию исходной базы. На изолированном стенде обновите схему
    командой `.venv/bin/python -m alembic upgrade head`. Проверьте
-   `.venv/bin/python -m alembic current` и значение `20261212_0022`.
+   `.venv/bin/python -m alembic current` и значение `20261215_0023`.
    Запускайте API, бота и worker из одной сборки.
 2. Начните со значений из `.env.example`.
 
@@ -440,7 +440,7 @@ CAPACITY_REOPEN_SECONDS=60
    обработчики записи, включая бота и worker. До обновления оставьте
    `VPN_EXPIRY_MODE=off`, все пять переключателей ниже выключенными.
    На копии базы выполните `.venv/bin/python -m alembic upgrade head` и
-   `.venv/bin/python -m alembic current`. Ожидается `20261212_0022`.
+   `.venv/bin/python -m alembic current`. Ожидается `20261215_0023`.
    Версия 0015 связывает существующие проводки с внешними операциями.
    Неоднозначные записи проверьте в «Сверке». Сохраните исходные суммы,
    число заказов и оплаченных периодов для сравнения до и после обновления.
@@ -491,7 +491,7 @@ PAYMENT_CHECK_MAX_ATTEMPTS=24
 1. Сохраните копию исходной БД и проверьте восстановление. Остановите
    обработчики записи. До обновления установите `VPN_EXPIRY_MODE=off`.
    Примените `.venv/bin/python -m alembic upgrade head` в окружении стенда
-   и проверьте `.venv/bin/python -m alembic current`. Ожидается `20261212_0022`.
+   и проверьте `.venv/bin/python -m alembic current`. Ожидается `20261215_0023`.
 2. Запустите API и worker из одной сборки. Для маршрута через агент проверьте
    версию 1.1.0, наличие `read_client_expiry`, `update_client` и соответствие
    `NODE_AGENT_INBOUND_ID` исходной выдаче. Для прямого пути нужен `PANEL_MODE=xui`,

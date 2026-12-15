@@ -27,9 +27,16 @@ async def runtime_info(container: ServiceContainer = Depends(get_container)) -> 
         "new_sales_paused": settings.new_sales_paused,
         "capacity_enabled": settings.capacity_reservations_enabled,
         "notifications_enabled": settings.capacity_notifications_enabled,
+        "customer_messages_enabled": settings.customer_messages_enabled,
         "payment_checks": settings.payment_reconciliation_enabled,
         "expiry_mode": settings.vpn_expiry_mode, "grace_seconds": settings.shutdown_grace_seconds,
     }
+
+
+@router.get("/notifications")
+async def notification_counts(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    async with container.uow() as uow:
+        return {"enabled": container.settings.customer_messages_enabled, "counts": await uow.notifications.counts()}
 
 
 @router.get("/capacity")

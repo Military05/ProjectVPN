@@ -88,7 +88,7 @@ restore_command = 'cp ../wal/%f %p'
 
 
 def counts(pg: Pg) -> dict[str, Any]:
-    return json.loads(pg.sql("""
+    stats = json.loads(pg.sql("""
         SELECT json_build_object(
             'schema', (SELECT version_num FROM alembic_version),
             'orders', (SELECT COUNT(*) FROM payment_orders),
@@ -116,6 +116,20 @@ def counts(pg: Pg) -> dict[str, Any]:
             ) tasks WHERE status='in_progress')
         )
     """))
+    # Also accept pre-0023 backups. Adopted seat notices exist in both tables.
+    if pg.sql("SELECT to_regclass('public.notification_deliveries') IS NOT NULL") == "t":
+        stats["ambiguous_notices"] = int(pg.sql("""
+            SELECT (SELECT count(*) FROM notification_deliveries
+                       WHERE status IN ('sending','uncertain')) +
+                   (SELECT count(*) FROM capacity_notices c
+                      WHERE c.status IN ('sending','uncertain') AND NOT EXISTS (
+                          SELECT 1 FROM notification_deliveries d WHERE d.object_type='capacity'
+                            AND d.object_id=c.notice_id AND d.status IN ('sending','uncertain')))
+        """))
+        stats["pending_notices"] = int(pg.sql(
+            "SELECT count(*) FROM notification_deliveries WHERE status='pending'"
+        ))
+    return stats
 
 
 def audit(pg: Pg, prepared: dict[str, Any], payments: list[dict[str, Any]], panel: list[dict[str, Any]]) -> dict[str, Any]:

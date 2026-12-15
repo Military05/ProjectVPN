@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from shop_bot.core.config import Settings
 from shop_bot.core.exceptions import CapacityUnavailable, SalesPaused
 from shop_bot.schemas.bot import (
     BotCreateOrderResponse, BotDashboardResponse, BotOrderHistory, BotOrderStatus, BotUserResponse, TariffResponse,
+    NotificationSettings,
 )
 
 
@@ -43,6 +46,18 @@ class BackendApiClient:
         response = await self._client.get("/bot/tariffs")
         response.raise_for_status()
         return [TariffResponse.model_validate(item) for item in response.json()]
+
+    @property
+    def messages_enabled(self) -> bool:
+        return self._settings.customer_messages_enabled
+
+    async def notifications(self, telegram_id: int, changes: dict[str, Any]) -> NotificationSettings:
+        if changes:
+            response = await self._client.post("/bot/notifications", json={**changes, "telegram_id": telegram_id})
+        else:
+            response = await self._client.get("/bot/notifications", params={"telegram_id": telegram_id})
+        response.raise_for_status()
+        return NotificationSettings.model_validate(response.json())
 
     @property
     def capacity_enabled(self) -> bool:

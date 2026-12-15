@@ -3,6 +3,7 @@ from __future__ import annotations
 from shop_bot.application.use_cases.fulfillment import accept_paid_order, cancel_delivery, pending_access
 from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed
+from shop_bot.application.use_cases.notifications import payment_notice
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from dataclasses import dataclass
@@ -177,6 +178,8 @@ class ProcessPayment:
             return {"status": "processed", "subscription_id": None}
         expiry_subscription_id: int | None = None
         revoke_id: int | None = None
+        if cumulative <= order.amount.minor and order.status == PaymentStatus.PAID:
+            await payment_notice(uow, order, now, refund_total=cumulative)
         if cumulative == order.amount.minor and order.status == PaymentStatus.PAID:
             # Renewal also locks subscription before period. The unlocked
             # reference only tells us which subscription to lock first.
@@ -376,6 +379,8 @@ class ProcessPayment:
         else:
             await uow.payments.save_order_entity(order)
             effect("payment")
+            if 0 < refunded <= order.amount.minor:
+                await payment_notice(uow, order, now, refund_total=refunded)
             if refunded >= order.amount.minor:
                 if "capacity" in order.metadata:
                     if order.metadata["capacity"].get("transition_id"):
@@ -386,6 +391,7 @@ class ProcessPayment:
                 event.mark_processed(now)
                 await uow.payments.save_event_entity(event)
                 return {"status": "processed", "subscription_id": None}
+            await payment_notice(uow, order, now)
             if "capacity" in order.metadata:
                 subscription_id = await accept_paid_order(uow, order, now)
             else:

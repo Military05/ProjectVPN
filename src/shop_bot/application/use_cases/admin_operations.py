@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from shop_bot.application.use_cases.fulfillment import accept_paid_order
 from shop_bot.application.delivery import notify_committed
+from shop_bot.application.use_cases.notifications import payment_notice
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from dataclasses import dataclass
@@ -102,6 +103,7 @@ class AdminOperations:
             await uow.payments.save_order_entity(order)
             if self.activate_subscription is None:
                 raise RuntimeError("ActivateSubscription is not configured")
+            await payment_notice(uow, order, now)
             if "capacity" in order.metadata:
                 subscription_id = await accept_paid_order(uow, order, now)
             else:

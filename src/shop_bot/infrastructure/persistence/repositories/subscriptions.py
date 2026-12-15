@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from itertools import chain, groupby
 from typing import Any
@@ -39,7 +39,10 @@ def _access_query(source: Select[Any], now: datetime) -> Select[Any]:
 
 
 class SubscriptionRepository:
-    def __init__(self, connection: AsyncConnection) -> None:
+    def __init__(
+        self, connection: AsyncConnection, *, on_change: Callable[[int], Awaitable[None]] | None = None,
+    ) -> None:
+        self.on_change = on_change
         self.connection = connection
 
     async def lock_active_subscription_for_user(self, user_id: int) -> Mapping[str, Any] | None:
@@ -89,6 +92,8 @@ class SubscriptionRepository:
             .where(subscriptions.c.subscription_id == subscription_id)
             .values(status=status, ended_at=ended_at)
         )
+        if self.on_change:
+            await self.on_change(subscription_id)
 
     @staticmethod
     def _last_paid_period(subscription_id: int) -> Select[Any]:
@@ -126,6 +131,8 @@ class SubscriptionRepository:
             )
             .returning(subscription_periods.c.subscription_period_id)
         )
+        if self.on_change:
+            await self.on_change(subscription_id)
         return int(result.scalar_one())
 
     async def get_current_period(self, subscription_id: int, now: datetime) -> Mapping[str, Any] | None:
@@ -291,6 +298,8 @@ class SubscriptionRepository:
             .where(subscription_periods.c.subscription_period_id == period.id)
             .values(is_paid=period.is_paid, payment_order_id=period.payment_order_id)
         )
+        if self.on_change and period.subscription_id:
+            await self.on_change(period.subscription_id)
 
     async def has_funded_period_after(self, subscription_id: int, now: datetime) -> bool:
         result = await self.connection.execute(
@@ -325,6 +334,8 @@ class SubscriptionRepository:
                 ended_at=subscription.ended_at,
             )
         )
+        if self.on_change:
+            await self.on_change(subscription.id)
 
     async def add_period_entity(self, period: SubscriptionPeriod) -> SubscriptionPeriod:
         if period.subscription_id is None:

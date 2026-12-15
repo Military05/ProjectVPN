@@ -35,6 +35,7 @@
     ["reports", "/admin/payment-reports"],
     ["capacity", "/admin/capacity"],
     ["runtime", "/admin/runtime"],
+    ["messages", "/admin/notifications"],
     ["opsAlerts", "/admin/operations/alerts"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
@@ -1607,11 +1608,14 @@
 
   function renderSystem() {
     const runtime = state.data.runtime || {};
+    const delivery = state.data.messages?.counts || {};
     const envItems = [
       ["NEW_SALES_PAUSED", "Общая приостановка новых покупок без отключения действующих профилей"],
       ["ADMIN_API_TOKEN", "Доступ к этой панели и admin API"],
       ["INTERNAL_API_KEY", "Безопасная связь Telegram-бота с backend"],
       ["BOT_TOKEN", "Telegram bot token"],
+      ["CUSTOMER_MESSAGES_ENABLED", "Доставка сообщений об оплате и доступе"],
+      ["CUSTOMER_MESSAGES_PER_SECOND", "Лимит отправки всеми обработчиками за секунду"],
       ["PAYMENT_DEFAULT_PROVIDER", "dummy, yookassa, cryptobot, heleket или ton"],
       ["DEMO_NODE_AUTO_REGISTER", "Автоматическая регистрация demo node-agent"],
       ["NODE_REQUEST_TIMEOUT_SECONDS", "Timeout запросов к node-agent"],
@@ -1640,6 +1644,9 @@
           <div class="card-body kpi-list">
             ${kpiRow("/health/live", state.errors.live ? humanizeError(state.errors.live) : "OK", state.errors.live ? "danger" : "success")}
             ${kpiRow("/health/ready", state.errors.ready ? humanizeError(state.errors.ready) : "OK", state.errors.ready ? "warning" : "success")}
+            ${kpiRow("Уведомления", runtime.customer_messages_enabled ? "Включены" : "Выключены", "neutral")}
+            ${kpiRow("Ожидают отправки", state.errors.messages ? "—" : Number(delivery.pending || 0), "neutral")}
+            ${kpiRow("Без подтверждения", state.errors.messages ? "—" : Number(delivery.uncertain || 0), delivery.uncertain ? "warning" : "neutral")}
             ${kpiRow("Последнее обновление", state.lastLoadedAt ? formatDateTime(state.lastLoadedAt) : "нет данных", "neutral")}
           </div>
         </div>

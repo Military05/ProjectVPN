@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncTransactio
 from shop_bot.infrastructure.persistence.repositories import (
     AdminRepository,
     CapacityRepository,
+    NotificationRepository,
     PaymentReportRepository,
     RefundRepository,
     PaymentCheckRepository,
@@ -27,7 +28,9 @@ from shop_bot.infrastructure.persistence.repositories import (
 class SqlAlchemyUnitOfWork:
     """Transaction boundary and repository factory for one application use case."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, *, messages: bool = False) -> None:
+        self._messages = messages
+        self.notifications: NotificationRepository
         self._engine = engine
         self.connection: AsyncConnection | None = None
         self._transaction: AsyncTransaction | None = None
@@ -55,9 +58,12 @@ class SqlAlchemyUnitOfWork:
         except BaseException:
             await self.connection.close()
             raise
-        self.capacity = CapacityRepository(self.connection)
+        self.notifications = NotificationRepository(self.connection, enabled=self._messages)
+        self.capacity = CapacityRepository(self.connection, notifications=self.notifications)
         self.users = UserRepository(self.connection)
-        self.subscriptions = SubscriptionRepository(self.connection)
+        self.subscriptions = SubscriptionRepository(
+            self.connection, on_change=self.notifications.dirty if self._messages else None,
+        )
         self.payments = PaymentRepository(self.connection)
         self.servers = ServerRepository(self.connection)
         self.vpn = VpnRepository(self.connection)

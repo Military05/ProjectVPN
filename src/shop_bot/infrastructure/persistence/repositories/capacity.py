@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from shop_bot.domain.repositories.interfaces import NotificationRepository
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     access_fulfillments as work, capacity_reservations as holds, capacity_sales as sales,
     capacity_notices as notices, capacity_compensations as compensation, user_contacts,
@@ -57,7 +58,10 @@ SELECT e.*, s.server_name, s.host, coalesce(e.node_id, 0) AS pool_id,
 
 
 class CapacityRepository:
-    def __init__(self, connection: AsyncConnection) -> None:
+    def __init__(
+        self, connection: AsyncConnection, *, notifications: NotificationRepository | None = None,
+    ) -> None:
+        self.notifications = notifications
         self.connection = connection
 
     async def inventory(self, now: datetime, *, server_id: int = 0, exclude_order: int = 0) -> list[Row]:
@@ -204,9 +208,12 @@ class CapacityRepository:
         return list(result.mappings().all())
 
     async def notice(self, *, key: str, now: datetime, **values: Any) -> None:
-        await self.connection.execute(
-            insert(notices).values(request_key=key, created_at=now, check_after=now, **values).on_conflict_do_nothing()
+        notice_id = await self.connection.scalar(
+            insert(notices).values(request_key=key, created_at=now, check_after=now, **values)
+            .on_conflict_do_nothing().returning(notices.c.notice_id)
         )
+        if notice_id and self.notifications and self.notifications.enabled:
+            await self.notifications.plan(values["user_id"], values["kind"], "capacity", notice_id, "1", now)
 
     async def next_notice(self, now: datetime) -> Row | None:
         await self.connection.execute(update(notices).where(
@@ -256,9 +263,11 @@ class CapacityRepository:
         await self.connection.execute(insert(compensation).values(
             incident_id=incident_id, subscription_period_id=period_id, extended_until=extended_until, **values,
         ))
-        await self.connection.execute(update(periods).where(
+        sid = await self.connection.scalar(update(periods).where(
             periods.c.subscription_period_id == period_id,
-        ).values(expires_at=extended_until))
+        ).values(expires_at=extended_until).returning(periods.c.subscription_id))
+        if self.notifications and sid:
+            await self.notifications.dirty(sid)
 
     async def create_plan(self, **values: Any) -> Row:
         return (await self.connection.execute(insert(plans).values(**values).returning(plans))).mappings().one()

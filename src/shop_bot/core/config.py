@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     new_sales_paused: bool = False
     capacity_reservations_enabled: bool = False
     capacity_notifications_enabled: bool = False
+    customer_messages_enabled: bool = False
+    customer_messages_per_second: int = Field(default=5, ge=1, le=25)
     capacity_hold_minutes: int = Field(default=15, ge=1, le=120)
     capacity_direct_quota: int = Field(default=0, ge=0, le=1000000)
     capacity_managed_node_ids: list[int] = Field(default_factory=list)

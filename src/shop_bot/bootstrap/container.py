@@ -30,6 +30,7 @@ from shop_bot.application.use_cases.capacity_control import CapacityControl
 from shop_bot.application.use_cases.plan_switch import PlanSwitch
 from shop_bot.domain.services.capacity import CapacityPolicy
 from shop_bot.application.use_cases.check_order import CheckOrder
+from shop_bot.application.use_cases.notifications import Notifications
 from shop_bot.application.use_cases.finance_review import FinanceReview
 from shop_bot.application.use_cases.scan_refunds import ScanRefunds
 from shop_bot.application.use_cases.refund_requests import RefundRequests
@@ -60,6 +61,7 @@ class ApplicationServices:
     reconcile_payments: ReconcilePayments
     finance_review: FinanceReview
     check_order: CheckOrder
+    notifications: Notifications
     scan_refunds: ScanRefunds
     refund_requests: RefundRequests
     provision_vpn: ProvisionVpn
@@ -96,7 +98,7 @@ class ServiceContainer:
 
     def uow(self) -> SqlAlchemyUnitOfWork:
         """Compatibility factory for integration code outside application services."""
-        return SqlAlchemyUnitOfWork(self.engine)
+        return SqlAlchemyUnitOfWork(self.engine, messages=self.settings.customer_messages_enabled)
 
     async def close(self) -> None:
         if self._closed:
@@ -118,7 +120,7 @@ def _build_application_services(
     job_queue: JobQueue,
 ) -> tuple[ApplicationServices, ApplicationQueries]:
     def uow_factory() -> SqlAlchemyUnitOfWork:
-        return SqlAlchemyUnitOfWork(engine)
+        return SqlAlchemyUnitOfWork(engine, messages=settings.customer_messages_enabled)
 
     node_gateway = NodeApiClient(settings)
     activate_subscription = ActivateSubscription(SubscriptionPolicy())
@@ -171,6 +173,7 @@ def _build_application_services(
         default_provider=settings.payment_default_provider, return_url=str(settings.payment_return_url),
         creation_lease_seconds=settings.payment_invoice_creation_lease_seconds, clock=utcnow,
     )
+    capacity_control = CapacityControl(capacity, expiry_policy, settings.capacity_notifications_enabled)
     applications = ApplicationServices(
         sync_vpn_expiry=sync_expiry,
         reconcile_vpn_expiry=ReconcileVpnExpiry(
@@ -197,7 +200,11 @@ def _build_application_services(
             sync_status=sync_node_status,
         ),
         capacity=capacity,
-        capacity_control=CapacityControl(capacity, expiry_policy, settings.capacity_notifications_enabled),
+        capacity_control=capacity_control,
+        notifications=Notifications(
+            uow_factory, utcnow, job_queue, capacity_control, settings.customer_messages_enabled,
+            settings.customer_messages_per_second,
+        ),
         plan_switch=PlanSwitch(capacity, expiry_policy, settings.capacity_notifications_enabled),
         create_payment=create_payment,
         refund_requests=RefundRequests(

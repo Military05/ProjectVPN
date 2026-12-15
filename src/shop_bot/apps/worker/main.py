@@ -228,6 +228,21 @@ async def publish_outbox_job(ctx: dict) -> dict:
 
 
 @worker_job
+async def dispatch_notifications_job(ctx: dict) -> dict:
+    return await ctx["container"].applications.notifications.dispatch()
+
+
+@worker_job
+async def deliver_notification_job(ctx: dict, delivery_id: int) -> dict:
+    from functools import partial
+    from shop_bot.apps.worker.notify import deliver_telegram
+
+    container = ctx["container"]
+    sender = partial(deliver_telegram, container.settings.bot_token)
+    return {"status": await container.applications.notifications.deliver(delivery_id, sender)}
+
+
+@worker_job
 async def capacity_job(ctx: dict) -> dict:
     container = ctx["container"]
     control = container.applications.capacity_control
@@ -235,7 +250,7 @@ async def capacity_job(ctx: dict) -> dict:
     counts = await control.run_due()
     counts.update({f"plans_{key}": value for key, value in changes.items()})
     await metrics.snapshot(container)
-    if control.notifications:
+    if control.notifications and not container.settings.customer_messages_enabled:
         from shop_bot.apps.worker.capacity_notices import send_capacity_notices
 
         counts.update(await send_capacity_notices(control, container.settings.bot_token))
@@ -301,6 +316,8 @@ reconciliation_cron_kwargs = interval_cron_kwargs
 class WorkerSettings:
     settings = get_settings()
     functions = [
+        func(deliver_notification_job, name=JobName.DELIVER_NOTIFICATION.value),
+        dispatch_notifications_job,
         func(process_payment_event_job, name=JobName.PROCESS_PAYMENT_EVENT.value),
         func(provision_subscription_job, name=JobName.PROVISION_SUBSCRIPTION.value),
         func(revoke_vpn_configuration_job, name=JobName.REVOKE_VPN_CONFIGURATION.value),
@@ -336,6 +353,8 @@ class WorkerSettings:
     max_jobs = 10
     job_completion_wait = settings.shutdown_grace_seconds
     cron_jobs = [
+        *([cron(dispatch_notifications_job, second=set(range(0, 60, 5)), run_at_startup=True)]
+          if settings.customer_messages_enabled else []),
         cron(recover_payment_events_job, minute=set(range(60))),
         cron(capacity_job, minute=set(range(60)), second=15, run_at_startup=True),
         cron(review_finance_job, minute=set(range(60)), second=40),

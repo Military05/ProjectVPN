@@ -7,6 +7,25 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
+class NotificationSettings(BaseModel):
+    language: Literal["ru", "en"]
+    timezone: str = Field(min_length=1, max_length=64)
+    quiet_from: int = Field(ge=0, le=23)
+    quiet_to: int = Field(ge=0, le=23)
+    reminders: bool
+    news: bool
+
+
+class NotificationUpdate(BaseModel, extra="forbid"):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    language: Literal["ru", "en"] | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._+/-]+$")
+    quiet_from: int | None = Field(default=None, ge=0, le=23)
+    quiet_to: int | None = Field(default=None, ge=0, le=23)
+    reminders: bool | None = None
+    news: bool | None = None
+
+
 class BotRegisterRequest(BaseModel):
     telegram_id: int
     username: str | None = None

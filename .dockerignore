@@ -1,0 +1,16 @@
+**
+!requirements/
+!requirements/*.lock
+!pyproject.toml
+!README.md
+!src/
+!src/**
+!alembic.ini
+!alembic/
+!alembic/**
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/*.env
+**/.env*
+**/*.sqlite3*

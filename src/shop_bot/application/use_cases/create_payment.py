@@ -202,6 +202,10 @@ class CreatePayment:
             ):
                 raise ConflictError("The original order selected different transition terms")
             if attempt is None:
+                if self.capacity:
+                    await self.capacity.allow_during_pause(
+                        uow, order, server_id=server_id, transition_id=transition_id,
+                    )
                 if self.capacity and self.capacity.policy.enabled:
                     await self.capacity.checkout(uow, order, server_id=server_id, transition_id=transition_id)
                     now = self._now()

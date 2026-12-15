@@ -14,7 +14,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from shop_bot.core.exceptions import CapacityUnavailable
+from shop_bot.core.exceptions import CapacityUnavailable, SalesPaused
 
 from shop_bot.apps.bot.clients.backend_api import BackendApiClient
 from shop_bot.apps.bot.keyboards import (
@@ -51,6 +51,10 @@ from shop_bot.schemas.bot import BotCreateOrderResponse, BotDashboardResponse, T
 logger = logging.getLogger(__name__)
 
 HOME_LOADING_TEXT = "<b>Soter VPN</b>\n\nЗагружаю состояние…"
+SALES_PAUSED_TEXT = (
+    "Идут технические работы. Новые покупки временно приостановлены. "
+    "Действующий доступ сохраняется. Можно продлить текущий профиль и проверить прежние заказы."
+)
 TARIFF_LOADING_TEXT = "<b>Тарифы</b>\n\nЗагружаю доступные варианты…"
 MY_VPN_LOADING_TEXT = "<b>Мой VPN</b>\n\nОбновляю статус…"
 
@@ -375,7 +379,10 @@ class TelegramBotController:
             message = "Это место уже заняли. Счёт не выставлен. Выберите другую локацию."
         if not buttons:
             message = "Сейчас нет свободных мест. Счёт не выставлен."
-        if (not buttons or lost) and offer.get("notifications"):
+        if offer.get("paused"):
+            message = SALES_PAUSED_TEXT
+            buttons.append([InlineKeyboardButton(text="История заказов", callback_data="ui2:orders")])
+        elif (not buttons or lost) and offer.get("notifications"):
             buttons.append([InlineKeyboardButton(
                 text="Сообщить о свободном месте", callback_data=f"ui2:watch:{tariff_id}",
             )])
@@ -746,6 +753,15 @@ class TelegramBotController:
                 username=callback.from_user.username,
                 name_or_nick=_display_name(callback),
             )
+        except SalesPaused:
+            await self._presenter.replace_message(
+                target, SALES_PAUSED_TEXT,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Текущий профиль", callback_data="ui2:v")],
+                    [InlineKeyboardButton(text="История заказов", callback_data="ui2:orders")],
+                ]),
+            )
+            return
         except CapacityUnavailable:
             await self._show_locations(target, callback.from_user.id, tariff_id, intent_id, lost=True)
             return

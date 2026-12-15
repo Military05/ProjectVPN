@@ -10,6 +10,10 @@ class ConflictError(ShopBotError):
     """Requested state transition conflicts with existing data."""
 
 
+class SalesPaused(ConflictError):
+    """New purchases are temporarily suspended. Existing access is maintained."""
+
+
 class CapacityUnavailable(ConflictError):
     """No slot can be reserved. No invoice request was sent."""
 

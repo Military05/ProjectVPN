@@ -58,7 +58,7 @@ async def snapshot(container: Any) -> None:
             async with container.uow() as uow:
                 stats = await uow.capacity.operating_health(stock["as_of"])
         items = stock["pools"]
-        control_enabled.set(int(stock["enabled"]))
+        control_enabled.set(int(stock["enabled"] and not stock["sales_paused"]))
         for key in ("free", "occupied", "held"):
             seats.labels(key).set(sum(row[key] for row in items))
         for state in _STATES:

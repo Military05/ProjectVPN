@@ -11,7 +11,7 @@ from shop_bot.application.use_cases.plan_switch import bind_transition
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.delivery import recover_batch
 from shop_bot.application.job_names import JobName
-from shop_bot.core.exceptions import CapacityUnavailable, ConflictError
+from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, SalesPaused
 from shop_bot.domain.entities.payment import PaymentOrder
 from shop_bot.domain.repositories.interfaces import UnitOfWork
 from shop_bot.domain.services.capacity import CapacityPolicy
@@ -74,10 +74,16 @@ class Capacity:
             now = self.clock()
             if not self.policy.enabled:
                 return {"enabled": False, "locations": [], "current_server_id": location, "requested_server_id": server_id}
-            for row in await uow.capacity.inventory(now):
+            rows = await uow.capacity.inventory(now)
+            paused = self.policy.sales_paused or (bool(rows) and all(not row["sales_enabled"] for row in rows))
+            if paused and active and active.id and not await uow.subscriptions.get_current_period_entity(active.id, now):
+                profile = None
+            for row in rows:
                 place = row["server_id"]
                 _, state = self.policy.evaluate(row, now)
                 renewal = bool(profile and location == place and active and active.tariff_id == tariff_id)
+                if paused and not renewal:
+                    continue
                 same = bool(profile and location == place)
                 change = bool(active and (active.tariff_id != tariff_id or (profile and not same)))
                 if state != "open" and not same:
@@ -86,8 +92,21 @@ class Capacity:
                     continue
                 options[place] = {"server_id": place, "name": row["server_name"],
                                   "renewal": renewal, "transition": change}
-            return {"enabled": self.policy.enabled, "locations": list(options.values()),
+            return {"enabled": self.policy.enabled, "paused": paused, "locations": list(options.values()),
                     "current_server_id": location, "requested_server_id": server_id}
+
+    async def allow_during_pause(
+        self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None, transition_id: UUID | None,
+    ) -> None:
+        if not self.policy.sales_paused:
+            return
+        current = await uow.subscriptions.get_active_entity_for_user(order.user_id, for_update=True)
+        if current and current.id and current.tariff_id == order.tariff_id and not transition_id:
+            profile = await uow.vpn.get_active_entity_for_subscription(current.id)
+            if (profile and (not server_id or await uow.capacity.location(profile.server_endpoint_id) == server_id)
+                    and await uow.subscriptions.get_current_period_entity(current.id, self.clock())):
+                return
+        raise SalesPaused("New sales paused")
 
     async def checkout(
         self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None, transition_id: UUID | None = None,

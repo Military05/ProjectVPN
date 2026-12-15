@@ -19,6 +19,19 @@ from shop_bot.schemas.bot import TariffResponse
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_token)])
 
 
+@router.get("/runtime")
+async def runtime_info(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
+    settings = container.settings
+    return {
+        "version": settings.ops_revision, "environment": settings.app_env,
+        "new_sales_paused": settings.new_sales_paused,
+        "capacity_enabled": settings.capacity_reservations_enabled,
+        "notifications_enabled": settings.capacity_notifications_enabled,
+        "payment_checks": settings.payment_reconciliation_enabled,
+        "expiry_mode": settings.vpn_expiry_mode, "grace_seconds": settings.shutdown_grace_seconds,
+    }
+
+
 @router.get("/capacity")
 async def capacity_overview(container: ServiceContainer = Depends(get_container)) -> dict[str, Any]:
     return await container.applications.capacity_control.overview()

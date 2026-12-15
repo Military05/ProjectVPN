@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 
 from shop_bot.core.config import Settings
-from shop_bot.core.exceptions import CapacityUnavailable
+from shop_bot.core.exceptions import CapacityUnavailable, SalesPaused
 from shop_bot.schemas.bot import (
     BotCreateOrderResponse, BotDashboardResponse, BotOrderHistory, BotOrderStatus, BotUserResponse, TariffResponse,
 )
@@ -112,6 +112,8 @@ class BackendApiClient:
                 "name_or_nick": name_or_nick,
             },
         )
+        if response.status_code == 409 and response.json().get("code") == "sales_paused":
+            raise SalesPaused("New sales paused")
         if response.status_code == 409 and response.json().get("code") == "capacity_unavailable":
             raise CapacityUnavailable("No seats for the selected location")
         response.raise_for_status()

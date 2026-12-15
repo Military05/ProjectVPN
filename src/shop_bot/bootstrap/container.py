@@ -161,6 +161,7 @@ def _build_application_services(
     )
     capacity = Capacity(CapacityPolicy(
         enabled=settings.capacity_reservations_enabled, direct_quota=settings.capacity_direct_quota,
+        sales_paused=settings.new_sales_paused,
         hold_minutes=settings.capacity_hold_minutes, managed_nodes=frozenset(settings.capacity_managed_node_ids),
         stale_seconds=settings.node_health_stale_after_seconds, reopen_seconds=settings.capacity_reopen_seconds,
     ), uow_factory, utcnow, job_queue)

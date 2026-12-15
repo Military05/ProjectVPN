@@ -27,7 +27,7 @@ services:
   migrate:
     build: .
     env_file:
-      - .env
+      - ${SHOPBOT_ENV_FILE:-.env}
     command: ["alembic", "upgrade", "head"]
     restart: "no"
     depends_on:
@@ -39,7 +39,7 @@ services:
     stop_grace_period: ${CONTAINER_STOP_SECONDS:-105}s
     restart: unless-stopped
     env_file:
-      - .env
+      - ${SHOPBOT_ENV_FILE:-.env}
     environment:
       SERVICE_MODE: api
       HOST: 0.0.0.0
@@ -59,7 +59,7 @@ services:
     ports:
       - "8080:8080"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health/live"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health/ready"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -69,7 +69,7 @@ services:
     stop_grace_period: ${CONTAINER_STOP_SECONDS:-105}s
     restart: unless-stopped
     env_file:
-      - .env
+      - ${SHOPBOT_ENV_FILE:-.env}
     environment:
       SERVICE_MODE: worker
     command: ["python", "-m", "shop_bot"]
@@ -88,7 +88,7 @@ services:
     stop_grace_period: ${CONTAINER_STOP_SECONDS:-105}s
     restart: unless-stopped
     env_file:
-      - .env
+      - ${SHOPBOT_ENV_FILE:-.env}
     environment:
       SERVICE_MODE: bot
     command: ["python", "-m", "shop_bot"]
@@ -103,14 +103,14 @@ services:
     stop_grace_period: ${CONTAINER_STOP_SECONDS:-105}s
     restart: unless-stopped
     env_file:
-      - .env
+      - ${SHOPBOT_ENV_FILE:-.env}
     environment:
       SERVICE_MODE: node_agent
       HOST: 0.0.0.0
       PORT: 8090
-      NODE_AGENT_NODE_KEY: ${DEMO_NODE_KEY:-demo-node}
-      NODE_AGENT_DISPLAY_NAME: ${DEMO_NODE_DISPLAY_NAME:-Demo node}
-      NODE_AGENT_KEY_ID: ${DEMO_NODE_KEY_ID:-default}
+      NODE_AGENT_NODE_KEY: ${NODE_AGENT_NODE_KEY:-${DEMO_NODE_KEY:-demo-node}}
+      NODE_AGENT_DISPLAY_NAME: ${NODE_AGENT_DISPLAY_NAME:-${DEMO_NODE_DISPLAY_NAME:-Demo node}}
+      NODE_AGENT_KEY_ID: ${NODE_AGENT_KEY_ID:-${DEMO_NODE_KEY_ID:-default}}
       NODE_AGENT_SHARED_SECRET: ${NODE_AGENT_SHARED_SECRET:-change-me-node-secret}
       NODE_AGENT_RUNTIME_MODE: ${NODE_AGENT_RUNTIME_MODE:-stub}
       NODE_AGENT_IDEMPOTENCY_DB_PATH: /var/lib/shopbot-node-agent/idempotency.sqlite3

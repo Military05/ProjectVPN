@@ -24,6 +24,7 @@ API_CONTRACT = {
     ("POST", "/bot/orders/{payment_order_id}/transition"),
     ("POST", "/bot/orders/{payment_order_id}/delivery"),
     ("GET", "/admin/capacity"),
+    ("GET", "/admin/runtime"),
     ("GET", "/admin/operations/alerts"),
     ("POST", "/internal/operations/alerts"),
     ("POST", "/admin/capacity/{pool_id}/sales"),

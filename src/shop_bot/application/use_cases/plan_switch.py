@@ -116,7 +116,7 @@ class PlanSwitch:
     notifications: bool
 
     async def quote(self, *, telegram_id: int, tariff_id: int, server_id: int) -> dict[str, Any]:
-        if not self.capacity.policy.enabled:
+        if not self.capacity.policy.enabled or self.capacity.policy.sales_paused:
             raise ConflictError("Scheduled plans are disabled")
         async with self.capacity.uow_factory() as uow:
             owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))

@@ -95,6 +95,7 @@ class Settings(BaseSettings):
     node_task_retry_base_seconds: int = 15
     node_task_lease_seconds: int = 60
     payment_invoice_creation_lease_seconds: int = 30
+    new_sales_paused: bool = False
     capacity_reservations_enabled: bool = False
     capacity_notifications_enabled: bool = False
     capacity_hold_minutes: int = Field(default=15, ge=1, le=120)

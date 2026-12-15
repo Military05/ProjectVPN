@@ -34,6 +34,7 @@
     ["finance", "/admin/payment-cases"],
     ["reports", "/admin/payment-reports"],
     ["capacity", "/admin/capacity"],
+    ["runtime", "/admin/runtime"],
     ["opsAlerts", "/admin/operations/alerts"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
@@ -531,6 +532,7 @@
     const pendingTasks = tasks.filter((task) => ["pending", "retrying"].includes(String(task.status)));
 
     const warnings = [];
+    if (state.data.runtime?.new_sales_paused) warnings.push("Новые продажи приостановлены. Продления и обработка принятых заказов продолжаются.");
     if (state.data.reports?.overdue) warnings.push(`В разделе «Сверка» дежурного ждут просроченные случаи — ${state.data.reports.overdue}.`);
     if (!tariffs.length) warnings.push("Создайте первый тариф, чтобы бот мог продавать подписки.");
     if (!servers.length) warnings.push("Добавьте сервер с публичным VLESS host.");
@@ -1058,6 +1060,7 @@
       { label: "Оплатили и ждут", render: (row) => titleCell(row.waiting, row.oldest == null ? "" : `Дольше всех · ${age(row.oldest)}`) },
     ];
     return `<div class="stack-lg">
+      ${snapshot.sales_paused ? alertBox("warning", "Общая пауза продаж", "Новые заказы отключены настройкой NEW_SALES_PAUSED. Показаны физически доступные места. Продления доступны.") : ""}
       ${!snapshot.enabled ? alertBox("warning", "Контроль мест выключен", "Отображается расчёт доступности. Пауза продаж станет доступна после включения бронирования.") : ""}
       <section class="grid-3">
         ${statCard("Свободно на узлах", total("free"), "Без повторного счёта общих адресов")}
@@ -1571,7 +1574,9 @@
   }
 
   function renderSystem() {
+    const runtime = state.data.runtime || {};
     const envItems = [
+      ["NEW_SALES_PAUSED", "Общая приостановка новых покупок без отключения действующих профилей"],
       ["ADMIN_API_TOKEN", "Доступ к этой панели и admin API"],
       ["INTERNAL_API_KEY", "Безопасная связь Telegram-бота с backend"],
       ["BOT_TOKEN", "Telegram bot token"],
@@ -1583,14 +1588,20 @@
     return `
       ${pageHeader({
         title: "Система и настройки",
-        description: "В архиве нет API редактирования настроек, поэтому панель показывает безопасную операционную карту без изменения env-контрактов.",
+        description: "Версия приложения, готовность зависимостей и состояние продаж.",
         actions: `<a class="btn btn-secondary" href="/docs" target="_blank" rel="noreferrer">Открыть API docs</a>`,
       })}
+      <section class="grid-3">
+        ${statCard("Версия", runtime.version || "—", runtime.environment || "Окружение не определено")}
+        ${statCard("Новые покупки", runtime.new_sales_paused == null ? "—" : runtime.new_sales_paused ? "Пауза" : "Разрешены",
+          runtime.capacity_enabled ? "С проверкой доступности" : "Без бронирования")}
+        ${statCard("Остановка", runtime.grace_seconds ? `${runtime.grace_seconds} с` : "—", "На завершение текущих операций")}
+      </section>
       <section class="grid-2">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Health checks</h2>
+              <h2 class="card-title">Готовность сервисов</h2>
               <p class="card-subtitle">Состояние backend-зависимостей.</p>
             </div>
           </div>

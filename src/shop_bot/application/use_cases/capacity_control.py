@@ -71,6 +71,7 @@ class CapacityControl:
                     })
         return {
             "enabled": policy.enabled, "notifications": self.notifications, "as_of": now,
+            "sales_paused": policy.sales_paused,
             "pools": pools, "locations": locations, "reopen_seconds": policy.reopen_seconds,
             "orders": [{"id": r["payment_order_id"], "age": _age(now, r["waiting_since"]), "status": r["status"],
                         "choice": r["choice"], "alerted": bool(r["alerted_at"]), "offered": bool(r["offered_at"]),
@@ -214,6 +215,8 @@ class CapacityControl:
         if not str(row["telegram_id"] or "").isdecimal():
             return "suppressed"
         if row["kind"] == "seat":
+            if self.capacity.policy.sales_paused:
+                return "waiting"
             tariff = await uow.admin.get_tariff_entity(row["tariff_id"])
             if not tariff or not tariff.is_enabled or not self.capacity.policy.enabled:
                 return "suppressed"

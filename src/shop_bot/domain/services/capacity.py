@@ -16,6 +16,7 @@ class CapacityPolicy:
     managed_nodes: frozenset[int] = frozenset()
     stale_seconds: int = 180
     reopen_seconds: int = 60
+    sales_paused: bool = False
 
     @property
     def availability(self) -> NodeAvailabilityPolicy:

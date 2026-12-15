@@ -1,8 +1,8 @@
 # vless-shopbot
 
-**Учебная бета Family и ProjectVPN** · [Запуск на Mac](docs/family/START_RU.md) · [План версии 2](docs/family/PLAN_RU.md) · [Результаты](docs/family/ACCEPTANCE_RU.md) · [Яндекс и Нидерланды](docs/family/MOVE_RU.md) · [Проверка двух комплектов](docs/family/MOVE_01_RU.md)
+**[Закрытая бета Family и ProjectVPN](docs/family/PRIVATE_RU.md)** · [Учебный запуск на Mac](docs/family/START_RU.md) · [Общий план](docs/family/PLAN_RU.md) · [Приёмка на Mac](docs/family/ACCEPTANCE_RU.md) · [Размещение и следующие этапы](docs/family/MOVE_RU.md)
 
-В `codex/family-server-prep` подготовлены и проверены отдельные комплекты для Яндекса и Нидерландов. На серверах новая версия не запущена. Ветка `codex/family-vpn-beta` объединяет меню покупателя и панель сотрудника. ProjectVPN сохраняет отдельные заказы и сроки. Family сохраняет поддержку и расчёты за аккаунты. В [исходной инструкции](FAMILY_INTEGRATION_RU.md) перечислены условия интеграции. Режим выключен по умолчанию. На стенде Telegram и магазин заменены локальными имитаторами.
+Ветка `codex/family-integration` содержит закрытую версию для двух администраторов. В действующей Family отправьте боту `/start vpn` в личном чате. Каждый участник получает собственный бесплатный профиль с выходом в Нидерландах. Доступ в панели ограничен существующим разрешённым логином. Продажи VPN и рассылки отключены. Для остальных пользователей сохранён прежний предпросмотр. [Исходная инструкция](FAMILY_INTEGRATION_RU.md) и [результаты подготовки](docs/family/MOVE_01_RU.md) описывают предыдущие этапы.
 
 [Кабинет и QR](docs/ops/BOT_RU.md) · [Уведомления](docs/ops/NOTIFICATIONS_RU.md) · [Локальный запуск](LOCAL_RUNBOOK_RU.md) · [Готовность к пилоту](docs/ops/PILOT_RU.md) · [Ход работ](IMPLEMENTATION_PROGRESS_RU.md)
 

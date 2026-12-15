@@ -1,0 +1,22 @@
+[Unit]
+Description=Family and VPN local health checks
+After=network-online.target family-db.service family-bot.service family-panel.service
+ConditionPathExists=!/etc/family/maintenance
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /srv/family/reliability/monitor/monitor.py
+TimeoutStartSec=52s
+TimeoutStopSec=2s
+MemoryMax=160M
+CPUQuota=30%
+TasksMax=32
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+LimitCORE=0
+Environment=LANG=C.UTF-8

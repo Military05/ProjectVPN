@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify Family restore weekly after the daily dump
+
+[Timer]
+OnCalendar=Sun *-*-* 03:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+Unit=family-restore-check.service
+
+[Install]
+WantedBy=timers.target

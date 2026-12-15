@@ -1,0 +1,10 @@
+[Unit]
+Description=Family daily PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+Unit=family-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=Family preflight
+After=network-online.target postgresql@17-main.service
+Wants=network-online.target postgresql@17-main.service
+
+[Service]
+Type=oneshot
+User=svc_bot
+Group=svc_bot
+WorkingDirectory=/opt/family/app
+EnvironmentFile=/etc/family/staff.env
+Environment=DATABASE_URL=postgresql:///service_bot?host=/var/run/postgresql
+LoadCredential=telegram.token:/etc/family/telegram.token
+ExecStart=/opt/family/venv/bin/python -B -m deploy.yandex.check_telegram
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+

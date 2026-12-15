@@ -1,0 +1,9 @@
+[Unit]
+Description=Family project resource limits
+[Slice]
+CPUQuota=100%
+CPUWeight=50
+IOWeight=40
+MemoryHigh=1408M
+MemoryMax=1792M
+TasksMax=256

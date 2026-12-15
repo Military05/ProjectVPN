@@ -1,0 +1,40 @@
+[Unit]
+RequiresMountsFor=/srv/family/root
+After=srv-family-root.mount
+StartLimitIntervalSec=0
+Description=Family service backup
+After=network-online.target family-db.service
+Wants=network-online.target family-db.service
+
+[Service]
+Slice=family.slice
+RootDirectory=/srv/family/root
+MountAPIVFS=yes
+Environment=LANG=C.UTF-8
+Environment=PATH=/usr/lib/postgresql/17/bin:/opt/family/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=40
+TasksMax=64
+MemoryMax=256M
+
+Type=oneshot
+User=svc_migrate
+Group=svc_migrate
+WorkingDirectory=/opt/family/app
+Environment=MIGRATION_DATABASE_URL=postgresql:///service_bot?host=/var/lib/family/socket
+ExecStart=/bin/bash /opt/family/app/deploy/yandex/backup.sh
+ReadWritePaths=+/var/backups/family
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0

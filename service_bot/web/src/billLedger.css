@@ -1,0 +1,26 @@
+.bill-key .badge { align-self:flex-start }
+.bill-ledger { display:grid; gap:9px; margin-top:17px; padding:16px; background:#f6f7fc; border:1px solid var(--line); border-radius:12px; font-size:13px }
+.bill-ledger > div,.after-payment { display:flex; align-items:center; justify-content:space-between; gap:9px; flex-wrap:wrap }
+.bill-ledger > div > span { color:var(--dim) }
+.bill-ledger strong { font-size:15px }
+.bill-ledger .ledger-buttons { justify-content:flex-start; margin-top:4px }
+.bill-ledger .ledger-buttons button { flex:1; padding-inline:11px }
+.legacy-mark { margin:2px 0 15px; color:var(--dim); font-size:13px }
+.legacy-mark summary { cursor:pointer; font-weight:650; color:var(--accent) }
+.legacy-mark p { margin-top:8px }
+.bill-operation header { justify-content:flex-start; gap:10px }
+.bill-operation .bill-currency { flex:0 0 92px }
+.bill-operation .partial-bill { flex-direction:row; align-items:center; cursor:pointer }
+.bill-operation .partial-bill input { width:17px; height:17px; margin:0; accent-color:var(--accent) }
+.bill-operation :is(select:disabled,input:read-only:not([type=checkbox])) { background:var(--subtle); color:var(--dim) }
+.bill-operation .after-payment { margin-top:18px; padding:15px; background:#f4f3ff; border-radius:11px; font-size:13px; color:#4936c2 }
+.bill-operation .after-payment b { font-size:16px }
+@media (max-width:425px) {
+  .bill-ledger { padding:13px }
+  .bill-operation .customer > .service { grid-column:1/-1; margin-left:46px }
+  .bill-operation .customer > span { overflow-wrap:anywhere }
+  .bill-operation footer button { padding-inline:10px }
+}
+.drawer .timeline .link { font-size:12px; margin-top:7px }
+.drawer .timeline .pages { padding:10px 0 }
+.drawer.bill-operation header { justify-content:flex-start }

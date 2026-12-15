@@ -1,0 +1,20 @@
+[Unit]
+Description=Family independent Yandex TLS availability check
+After=network-online.target
+[Service]
+User=family_store
+Group=family_store
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/family-store/ext.py
+UMask=0077
+TimeoutStartSec=18s
+TimeoutStopSec=3s
+MemoryMax=64M
+TasksMax=8
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/family_store/inbox /var/lib/family_store/health
+NoNewPrivileges=yes
+CapabilityBoundingSet=

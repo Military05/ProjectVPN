@@ -1,0 +1,37 @@
+[Unit]
+Description=Family isolated PostgreSQL 17
+RequiresMountsFor=/srv/family/root
+After=srv-family-root.mount
+[Service]
+Type=notify
+Slice=family.slice
+User=family_pg
+Group=family_pg
+RootDirectory=/srv/family/root
+WorkingDirectory=/var/lib/family
+MountAPIVFS=yes
+Environment=LANG=C.UTF-8
+ExecStart=/usr/lib/postgresql/17/bin/postgres -D /var/lib/family/pgdata
+TimeoutStartSec=100
+TimeoutStopSec=100
+KillSignal=SIGINT
+KillMode=mixed
+Restart=on-failure
+RestartSec=5
+UMask=0077
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=+/var/lib/family/pgdata +/var/lib/family/socket
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=768M
+TasksMax=75
+[Install]
+WantedBy=multi-user.target

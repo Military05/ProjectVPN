@@ -1,0 +1,35 @@
+[Unit]
+Description=Family service panel
+After=network-online.target postgresql@17-main.service
+Wants=network-online.target postgresql@17-main.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+KillSignal=SIGINT
+User=svc_panel
+Group=svc_panel
+WorkingDirectory=/opt/family/app
+EnvironmentFile=/etc/family/timezone.env
+Environment=ADMIN_DATABASE_URL=postgresql:///service_bot?host=/var/run/postgresql
+Environment=ADMIN_ORIGIN=http://127.0.0.1:8765
+Environment=ADMIN_PORT=8765
+ExecStart=/opt/family/venv/bin/python -B -m admin
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+.cycles,.cycle-card,.split-box { display:grid; gap:16px; min-width:0 }
+.cycles { max-width:940px; margin:24px auto; grid-template-columns:minmax(0,1fr) }
+.cycle-card,.split-box { background:white; padding:24px; border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow) }
+.split-box { background:#f7f6ff; padding:16px; border-color:#dfdbff; gap:12px }
+.split-tag { color:var(--accent); font-size:12px }
+.cycle-grid,.cycle-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; align-items:center }
+.cycle-fields { grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto; gap:8px }
+.cycle-fields input { width:100% }
+.cycle-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; overflow-wrap:anywhere }
+.cycle-card>.link,.split-box>.link { justify-self:start }
+.cycle-row { padding-top:14px; border-top:1px solid var(--line) }
+.cycle-row>div { flex:1; min-width:150px }
+.cycle-total { background:#efedff; padding:16px; font-weight:700; color:#4430c5; border-radius:12px }
+.cycle-total strong { font-size:20px }
+@media(max-width:680px) {
+  .cycle-card,.split-box { padding:14px }
+  .cycle-grid { grid-template-columns:1fr }
+  .cycle-fields input { padding:0 6px }
+}

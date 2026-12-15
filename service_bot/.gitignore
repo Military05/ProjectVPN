@@ -1,0 +1,16 @@
+.venv/
+.env
+.idea/
+__pycache__/
+*.sqlite*
+*.lock
+.runtime/
+.env.*
+!.env.example
+web/node_modules/
+web/dist/
+*.dump
+*.pem
+.pytest_cache/
+!.env.admin.example
+.ruff_cache/

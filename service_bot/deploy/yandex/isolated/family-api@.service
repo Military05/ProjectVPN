@@ -1,0 +1,28 @@
+[Unit]
+Description=Family direct TLS transport to Telegram
+After=network-online.target
+[Service]
+Slice=family.slice
+User=family_api
+Group=family_api
+LoadCredential=key:/etc/family/api_key
+LoadCredential=hosts:/etc/family/nl_known_hosts
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/ssh -F /dev/null -e none -T -i %d/key -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=%d/hosts -o UpdateHostKeys=no -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=2 family_tg@5.181.134.207 telegram-only
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+MemoryMax=48M
+TasksMax=8

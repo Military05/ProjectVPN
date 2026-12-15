@@ -1,0 +1,10 @@
+[Unit]
+Description=Family and VPN health check every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=3s
+Unit=family-monitor.service
+
+[Install]
+WantedBy=timers.target

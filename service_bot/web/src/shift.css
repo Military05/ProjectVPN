@@ -1,0 +1,14 @@
+.drawer.shift header { justify-content:flex-start; gap:10px }
+.shift-entry { margin:12px 0 }
+.shift-entry button { width:100%; color:var(--accent) }
+.shift-entry p,.shift .drawer-scroll p { font-size:13px; color:var(--dim); margin:10px 0 }
+.shift-dates,.shift-modes { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:end; margin-top:20px }
+.shift-dates span { display:block; font-size:13px; color:var(--dim) }
+.shift-dates strong { display:block; line-height:40px }
+.shift-dates input { width:100% }
+.shift-modes { gap:3px; border-radius:12px; padding:4px; background:#eceef7 }
+.shift-modes button { border-radius:9px; padding:10px 4px; min-height:44px; height:100%; font-size:13px; color:var(--dim) }
+.shift-modes button[aria-pressed=true] { color:var(--accent); background:white; box-shadow:var(--shadow) }
+.shift-total { border-top:1px solid var(--line); padding-top:12px }
+.shift-total strong { color:var(--accent) }
+.shift footer .primary { width:100% }

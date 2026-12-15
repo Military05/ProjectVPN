@@ -1,0 +1,20 @@
+[Unit]
+Description=Restore and validate a recent Family backup in an isolated database
+Wants=family-db.service
+After=family-db.service family-backup.service
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /srv/family/reliability/backup/verify.py
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+TimeoutStopSec=7s
+Restart=on-failure
+RestartSec=10min
+LimitCORE=0
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX

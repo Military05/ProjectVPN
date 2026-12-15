@@ -1,0 +1,24 @@
+[Unit]
+Description=Family encrypted offsite receipt
+RequiresMountsFor=/srv/family/root
+After=network-online.target family-backup.service
+Wants=network-online.target
+[Service]
+Slice=family.slice
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /srv/family/reliability/offsite/send.py
+TimeoutStartSec=300s
+TimeoutStopSec=4s
+MemoryMax=480M
+TasksMax=10
+Nice=12
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/family-ops
+ProtectHome=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

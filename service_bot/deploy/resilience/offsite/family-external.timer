@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Yandex edge once a minute
+[Timer]
+OnBootSec=65s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

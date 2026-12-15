@@ -252,7 +252,7 @@ async function submit(action, context = {}) {
     if (!$("startup").hidden) {
       $("boot-title").textContent = "Стенд недоступен";
       $("boot-note").textContent = error.message === "403" ? "Откройте свежую ссылку из окна запуска." :
-        "Если окно терминала закрыто, снова откройте ProjectVPN Bot.command. Если запуск идёт, обновите страницу.";
+        "Если окно терминала закрыто, снова откройте файл запуска стенда. Если запуск идёт, обновите страницу.";
       $("boot-stages").hidden = true;
       $("retry-boot").hidden = false;
       $("retry-boot").onclick = () => location.reload();

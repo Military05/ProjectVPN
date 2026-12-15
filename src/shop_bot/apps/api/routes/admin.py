@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -45,7 +45,9 @@ async def pilot_summary(container: ServiceContainer = Depends(get_container)) ->
 
 
 @router.get("/pilot/buyers")
-async def pilot_buyers(container: ServiceContainer = Depends(get_container)) -> list[dict[str, Any]]:
+async def pilot_buyers(
+    container: Annotated[ServiceContainer, Depends(get_container)],
+) -> list[dict[str, Any]]:
     """Small closed cohort only. Return no profile, recipient names or payment URLs."""
     settings = container.settings
     if not settings.closed_beta_enabled or len(settings.beta_telegram_ids) != 4:

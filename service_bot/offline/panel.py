@@ -16,6 +16,9 @@ from admin.app import create_app
 from admin.settings import Settings
 from vpn_bridge.client import Endpoint
 
+from . import news
+from .telegram import BOT
+
 
 class StandServer(uvicorn.Server):
     # The enclosing Family runner owns SIGINT/SIGTERM and awaits database shutdown.
@@ -36,6 +39,7 @@ async def panel(pg):
     user, password = "operator", secrets.token_urlsafe(18)
     with psycopg.connect(pg.dsn("svc_migrate")) as owner:
         manage(owner, "create", user, password)
+        news.prepare(owner, BOT)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -43,9 +47,11 @@ async def panel(pg):
         cfg = Settings(
             pg.dsn("svc_panel"), origin, ZoneInfo("Europe/Amsterdam"), endpoint, frozenset({user})
         )
+        app = create_app(cfg)
+        app.state.offline_channel = True
         server = StandServer(
             uvicorn.Config(
-                create_app(cfg),
+                app,
                 host="127.0.0.1",
                 port=port,
                 log_level="error",

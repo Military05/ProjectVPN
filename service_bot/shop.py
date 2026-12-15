@@ -78,7 +78,7 @@ async def choose(db, cfg, e, tid, version, *, add):
             )
         return BAD_BUTTON
     service = plan["service"]
-    if service in shop_views.PREVIEWS:
+    if service in shop_views.PREVIEWS or (service == "vpn" and vpn.enabled(cfg, uid)):
         return await catalog(db, cfg, e, service)
     if await show_existing(db, cfg, e, service):
         return
@@ -131,9 +131,15 @@ async def contents(db, uid):
     )
 
 
-def confirmation(uid, items):
+def confirmation(uid, items, *, integrated=False):
     """A changed line invalidates the whole review, including old keyboards."""
-    if not items or any(item["service"] in shop_views.PREVIEWS or not item["available"] or item["blocked_id"] for item in items):
+    if not items or any(
+        item["service"] in shop_views.PREVIEWS
+        or (integrated and item["service"] == "vpn")
+        or not item["available"]
+        or item["blocked_id"]
+        for item in items
+    ):
         return None
     ids = ",".join(str(item["line_id"]) for item in items)
     token = hashlib.blake2s(f"{uid}:{ids}".encode(), digest_size=16).hexdigest()
@@ -143,9 +149,8 @@ def confirmation(uid, items):
 async def show_cart(db, cfg, e, note=None):
     await db.execute("DELETE FROM selection WHERE user_id=%s", (e.uid,))
     items = await contents(db, e.uid)
-    await screen(
-        db, e, *shop_views.cart(cfg.names, items, confirmation(e.uid, items), note)
-    )
+    confirm = confirmation(e.uid, items, integrated=vpn.enabled(cfg, e.uid))
+    await screen(db, e, *shop_views.cart(cfg.names, items, confirm, note))
 
 
 async def checkout(db, cfg, e, action):
@@ -161,7 +166,7 @@ async def checkout(db, cfg, e, action):
             (plan["tariff_id"],),
         )
     items = await contents(db, uid)
-    if confirmation(uid, items) != action:
+    if confirmation(uid, items, integrated=vpn.enabled(cfg, uid)) != action:
         return await show_cart(db, cfg, e, "Корзина изменилась. Проверьте свой выбор.")
     try:
         async with db.transaction():

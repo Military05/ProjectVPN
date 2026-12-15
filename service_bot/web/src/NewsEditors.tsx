@@ -155,7 +155,8 @@ export function PostEditor({ post, settings, csrf, finish }: Props & { post?: Po
         {current?.state === 'uncertain' && <p className="notice">Ответ Telegram не получен. Проверьте канал вручную, чтобы избежать дубля.</p>}
         {confirming ? <>
           <h3>Отправить новость в канал «{settings.channel_title}»?</h3>
-          <p>Проверьте заголовок и текст. После отправки пост станет доступен подписчикам.</p>
+          <p>{settings.offline ? 'Новость увидят только четыре учебных покупателя на этом Mac.' :
+            'Проверьте заголовок и текст. После отправки пост станет доступен подписчикам.'}</p>
           <label className="approve"><input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)}/>
             Подтверждаю публикацию в канале</label>
         </> : editable ? <>

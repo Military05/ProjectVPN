@@ -155,6 +155,9 @@ class Group:
         await self.dispatcher.feed_update(self.bot, incoming)
         require(view.uid in self.session.screens, "no_bot_response")
 
+    async def refresh_order(self, view, number: int):
+        await self.send(view, f"ui2:check:{number}")
+
     def populate(self):
         worker = self.lab.children["worker"]
         for index, view in enumerate(self.views):
@@ -278,7 +281,7 @@ class Group:
                     lookup.pop(data["button"])
                     view.action({"action": "confirm", "order": value})
                     outcome["accepted"] = value
-                    self.runner.run(self.send(view, f"ui2:check:{value}"))
+                    self.runner.run(self.refresh_order(view, value))
                 else:
                     self.runner.run(self.send(view, value))
             elif action == "last_minute":
@@ -304,7 +307,7 @@ class Group:
                 if action == "refund":
                     view.action({"action": "refund", "order": n})
                     outcome["refunding"] = n
-                self.runner.run(self.send(view, f"ui2:check:{n}"))
+                self.runner.run(self.refresh_order(view, n))
             elif action != "read":
                 raise ValueError
             result = view.state()

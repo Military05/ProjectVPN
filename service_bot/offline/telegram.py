@@ -12,6 +12,8 @@ from storage import row
 from telegram_input import handle
 from vpn_bridge.client import BUYERS
 
+from . import news
+
 STAFF = 8_000_000_000_001_100
 GROUP = -8_000_000_000_001_200
 BOT = 8_000_000_000_001_300
@@ -110,7 +112,11 @@ class Telegram:
             self.sent += 1
             message_id = self.sent
         rows = [
-            [(b.text, b.callback_data) for b in line if b.callback_data]
+            [
+                (b.text, b.callback_data or news.BUTTON)
+                for b in line
+                if b.callback_data or b.url == f"https://t.me/{news.HANDLE}"
+            ]
             for line in getattr(reply_markup, "inline_keyboard", ())
         ]
         cover = next(

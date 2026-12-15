@@ -141,7 +141,10 @@ export function News({ csrf, openMenu, revision, refresh, notify }: Props) {
       </button>
     </header>
     {!data ? <Progress error={error} retry={refresh}/> : <>
-      <Connections settings={data.settings} notify={notify}/>
+      {data.settings.offline ? <section className="register connections">
+        <h2>Учебная лента на Mac</h2>
+        <p>Откройте «Новости Family» в меню покупателя, чтобы прочитать последнюю публикацию. Рассылка в Telegram отключена.</p>
+      </section> : <Connections settings={data.settings} notify={notify}/>}
       <section className="register posts">
         <div className="toolbar">
           <h2>Публикации <small>{data.total}</small></h2>

@@ -105,7 +105,7 @@ async def list_news(
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
 ):
     async with request.app.state.pool.connection() as conn:
-        return await one(
+        data = await one(
             conn,
             f"""WITH settings AS ({SETTINGS}), visible AS (
                 {POSTS} ORDER BY p.updated_at DESC,p.id DESC LIMIT %s OFFSET %s
@@ -116,6 +116,9 @@ async def list_news(
             FROM visible""",
             (limit, (page - 1) * limit),
         )
+        if getattr(request.app.state, "offline_channel", False):
+            data["settings"].update(offline=True, bot_username=None)
+        return data
 
 
 @router.post("", status_code=201)

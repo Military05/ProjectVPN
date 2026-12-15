@@ -106,8 +106,11 @@ async def ensure_ticket(db, uid, service):
 
 
 async def incoming(db, cfg, uid, service, text, *, cleanup_id=None, photo_id=None):
-    if (service == "vpn" and vpn_cases.enabled(cfg, uid) and vpn_cases.PRIVATE.search(text or "")):
-        return await queue(db, uid, "Скрывайте ключи, QR и ссылки. Пришлите вопрос без данных подключения.")
+    if service == "vpn" and vpn_cases.enabled(cfg, uid) and vpn_cases.PRIVATE.search(text or ""):
+        return await queue(
+            db, uid, "Скрывайте ключи, QR и ссылки. Пришлите вопрос без данных подключения.",
+            [("Мой VPN", "menu:vpn"), ("‹ В Family", "home")], prompt="vpn", cover="vpn",
+        )
     ticket = await ensure_ticket(db, uid, service)
     await record(db, ticket, uid, text, photo_id=photo_id)
     await card(db, cfg, ticket, text, photo_id=photo_id)

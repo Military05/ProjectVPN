@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -116,11 +117,18 @@ async def create_order_endpoint(
     return BotCreateOrderResponse.model_validate(order)
 
 
+def _require_beta_participant(container: ServiceContainer, telegram_id: int) -> None:
+    settings = container.settings
+    if not settings.closed_beta_enabled or telegram_id not in settings.beta_telegram_ids:
+        raise HTTPException(404, "Order not found")
+
+
 @router.post("/orders/lookup")
 async def lookup_order(
-    payload: BotIntentLookup, container: ServiceContainer = Depends(get_container),
+    payload: BotIntentLookup, container: Annotated[ServiceContainer, Depends(get_container)],
 ) -> dict[str, int | None]:
     # The key is reconstructed on the server. Never include a key in a URL or return a checkout link.
+    _require_beta_participant(container, payload.telegram_id)
     number = await container.applications.check_order.by_intent(**payload.model_dump())
     return {"payment_order_id": number}
 
@@ -130,6 +138,8 @@ async def request_support(
     payload: BotSupportRequest, payment_order_id: int = Path(gt=0, lt=2**63),
     container: ServiceContainer = Depends(get_container),
 ) -> PilotTicket:
+    if payload.family_ticket_id is not None:
+        _require_beta_participant(container, payload.telegram_id)
     return PilotTicket.model_validate(await container.applications.check_order.ask(
         telegram_id=payload.telegram_id, order_id=payment_order_id,
         **({"family_ticket_id": payload.family_ticket_id, "family_state": payload.family_state}

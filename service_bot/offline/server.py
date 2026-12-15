@@ -13,9 +13,10 @@ from storage import database, row
 from vpn_bridge import cases, checkout, routes
 from vpn_bridge.client import BUYERS, Endpoint
 
+from . import news
 from .cluster import temporary_cluster
 from .panel import panel
-from .telegram import GROUP, STAFF, TOPICS, Telegram, configuration
+from .telegram import BOT, GROUP, STAFF, TOPICS, Telegram, configuration
 
 
 class Family:
@@ -72,7 +73,12 @@ class Family:
         elif op == "start":
             await self.bot.input(uid, text="/start")
         elif op == "callback":
-            note = await self.bot.input(uid, data=data["value"])
+            if data["value"] == news.BUTTON:
+                return await news.latest(self.bot.store)
+            if data["value"] == "stand:menu":
+                await self.bot.input(uid, text="/menu")
+            else:
+                note = await self.bot.input(uid, data=data["value"])
         elif op == "message":
             value = data["value"]
             if not isinstance(value, str) or len(value) > 400:
@@ -145,10 +151,12 @@ async def run(pg, endpoint):
         async with asyncio.TaskGroup() as tasks:
             queue = tasks.create_task(checkout.worker(store, cfg))
             links = tasks.create_task(cases.worker(store, cfg))
+            channel = tasks.create_task(news.consume(store, BOT))
             async with await asyncio.start_unix_server(bridge.accept, "family.sock", limit=8192):
                 await stop.wait()
                 queue.cancel()
                 links.cancel()
+                channel.cancel()
 
 
 def main():

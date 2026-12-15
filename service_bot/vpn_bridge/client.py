@@ -47,7 +47,8 @@ class Endpoint:
 
 
 def enabled(cfg, uid):
-    return cfg.vpn is not None and not cfg.vpn.admin and uid in BUYERS
+    endpoint = getattr(cfg, "vpn", None)
+    return endpoint is not None and not endpoint.admin and uid in BUYERS
 
 
 class Client:

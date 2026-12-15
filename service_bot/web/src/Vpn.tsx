@@ -74,7 +74,7 @@ export function Vpn({openMenu,revision,refresh}:Props) {
         <article className="stat"><span><Users size={16}/>Покупатели</span><strong>{data.registered} из {data.participants}</strong><small>Заказов · {data.orders}</small></article>
         <article className="stat"><span><ShieldCheck size={16}/>Есть доступ</span><strong>{data.with_profile}</strong><small>С оплаченным сроком · {data.covered}</small></article>
         <article className="stat"><span><Clock size={16}/>Ожидают выдачи</span><strong>{data.unresolved}</strong><small>Продлений · {data.renewals}</small></article>
-        <article className="stat"><span><Headphones size={16}/>Обращения</span><strong>{data.cases}</strong><small>Открыты в Family</small></article>
+        <article className="stat"><span><Headphones size={16}/>Обращения</span><strong>{data.cases}</strong><small>Открыты по заказам VPN</small></article>
       </section>
       <div className="vpn-grid">
         <section className="register vpn-orders">

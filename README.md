@@ -1,6 +1,8 @@
 # vless-shopbot
 
-[Family и ProjectVPN · общий план, проверка и размещение](docs/family/PLAN_RU.md) · [Инструкция по объединению](FAMILY_INTEGRATION_RU.md)
+**Учебная бета Family и ProjectVPN** · [Запуск на Mac](docs/family/START_RU.md) · [План версии 2](docs/family/PLAN_RU.md) · [Результаты](docs/family/ACCEPTANCE_RU.md) · [Яндекс и Нидерланды](docs/family/MOVE_RU.md)
+
+Ветка `codex/family-vpn-beta` объединяет меню покупателя и панель сотрудника. ProjectVPN сохраняет отдельные заказы и сроки. Family сохраняет поддержку и расчёты за аккаунты. В [исходной инструкции](FAMILY_INTEGRATION_RU.md) перечислены условия интеграции. Режим выключен по умолчанию. На стенде Telegram и магазин заменены локальными имитаторами.
 
 [Кабинет и QR](docs/ops/BOT_RU.md) · [Уведомления](docs/ops/NOTIFICATIONS_RU.md) · [Локальный запуск](LOCAL_RUNBOOK_RU.md) · [Готовность к пилоту](docs/ops/PILOT_RU.md) · [Ход работ](IMPLEMENTATION_PROGRESS_RU.md)
 

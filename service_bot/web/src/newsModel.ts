@@ -17,6 +17,7 @@ export type Post = {
 }
 
 export type NewsSettings = {
+  offline?: boolean
   version: number
   bot_username: string | null
   channel_title: string | null

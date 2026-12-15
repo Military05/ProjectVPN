@@ -31,7 +31,7 @@ def family_files():
     }
 
 
-def launch(lab, pg_bin: Path, stack):
+def launch(lab, pg_bin: Path, stack, *, check=False):
     executable = FAMILY / ".venv/bin/python"
     require(executable.is_file() and (pg_bin / "postgres").is_file(), "missing_family_runtime")
     env = dict(
@@ -45,7 +45,8 @@ def launch(lab, pg_bin: Path, stack):
         FAMILY_VPN_INTERNAL_KEY=lab.env["INTERNAL_API_KEY"],
         FAMILY_VPN_ADMIN_KEY=lab.env["ADMIN_API_TOKEN"],
     )
-    command = ["/usr/bin/sandbox-exec", "-p", POLICY, executable, "-P", "-m", "offline.server"]
+    entrypoint = "offline.acceptance" if check else "offline.server"
+    command = ["/usr/bin/sandbox-exec", "-p", POLICY, executable, "-P", "-m", entrypoint]
     lab.children["family"] = stack.enter_context(
         process(lab.folder, "family", command, env, grace=45)
     )
@@ -73,6 +74,26 @@ class FamilyGroup(Group):
         for i, view in enumerate(self.views):
             view.post("register", name_or_nick=f"Участник {i + 1:02}")
         self.notices = StandNotices(self.lab, self.call)
+        self.api_restarted = False
+
+    def maintain_api(self, command):
+        """Keep Family up after a local API exit. Bound restarts to avoid a crash loop."""
+        child = self.lab.children.get("api")
+        if child is None or child.poll() is None:
+            return
+        self.lab.children.pop("api")
+        if not self.api_restarted:
+            self.api_restarted = True
+            try:
+                self.stack.enter_context(
+                    self.lab.service("api", command=command, wait_for_api=False)
+                )
+            except OSError:
+                pass
+            else:
+                print("Перезапускаю локальный VPN API. Family продолжает работать.", flush=True)
+                return
+        print("VPN API остановлен. Меню и поддержка Family доступны.", flush=True)
 
     async def close(self):
         await self.notices.close()
@@ -97,13 +118,16 @@ class FamilyGroup(Group):
         self.session.actions[view.uid] = actions
 
     async def send(self, view, callback=None):
-        if not callback:
-            card = self.call(view.uid, "start")
-        elif match := re.fullmatch(r"ui2:check:([1-9][0-9]{0,18})", callback):
-            card = self.call(view.uid, "order", value=int(match[1]))
-        else:
-            card = self.call(view.uid, "callback", value=callback)
+        # Real button presses always pass through Family's source and ownership checks.
+        card = (
+            self.call(view.uid, "callback", value=callback)
+            if callback
+            else self.call(view.uid, "start")
+        )
         self.capture(view, card)
+
+    async def refresh_order(self, view, number):
+        self.capture(view, self.call(view.uid, "order", value=number))
 
     def action(self, data):
         index = data.get("account")

@@ -403,6 +403,11 @@ async def _dispatch(store, cfg: Config, e: Event):
         if e.private:
             if e.action is not None:
                 source = await menu_source(db, e)
+                if vpn.notice_button(cfg, e):
+                    # An authenticated notice is separate from the current Family menu.
+                    if source and source["updating"]:
+                        return "Меню обновляется…"
+                    return vpn.Request(replace(e, edit_of=source["id"] if source else None), e.action)
                 if source:
                     if source["updating"]:
                         return "Меню обновляется…"

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import httpx
 from beta import ROOT, process, wait_for
 from stand_group import Group, public_text
+from stand_notices import StandNotices
 from vault import require
 
 FAMILY = ROOT / "service_bot"
@@ -68,8 +69,10 @@ class FamilyGroup(Group):
         self.session = SimpleNamespace(screens={}, actions={})
         for i, view in enumerate(self.views):
             view.post("register", name_or_nick=f"Участник {i + 1:02}")
+        self.notices = StandNotices(self.lab, self.call)
 
     async def close(self):
+        await self.notices.close()
         self.session.actions.clear()
         self.session.screens.clear()
 
@@ -104,6 +107,17 @@ class FamilyGroup(Group):
         if type(index) is not int or not 0 <= index < len(self.views):
             raise ValueError
         view = self.views[index]
+        if data.get("action") == "inbox":
+            with self.lock:
+                self.runner.run(self.notices.pump())
+                return self.call(view.uid, "inbox")
+        if data.get("action") == "notice":
+            with self.lock:
+                current = self.call(view.uid, "inbox")["notice"]
+                if not current or current["id"] != data.get("id"):
+                    return {"stale": True}
+                self.capture(view, self.call(view.uid, "notice", value=data["id"]))
+            data = {"action": "read", "account": index}
         if data.get("action") == "reply":
             with self.lock:
                 card = self.call(view.uid, "reply", revision=data.get("revision"))

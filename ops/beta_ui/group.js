@@ -107,6 +107,7 @@ function display(data) {
     cover.hidden = !bot.cover;
     if (bot.cover) cover.src = "/family/" + encodeURIComponent(bot.cover) + ".jpg";
     $("family-input").hidden = false;
+    watchInbox();
     $("duty").hidden = !bot.case;
     if (bot.case) {
       $("ticket").textContent = "Обращение №" + bot.case.id;
@@ -307,11 +308,40 @@ $("buyers").onclick = event => {
   const selected = Number(button.dataset.account);
   if (account === selected) return;
   $("message").value = "";
+  $("inbox").hidden = true;
+  $("duty").hidden = true;
   account = selected;
   trialOrder = payment = refund = null;
   $("feedback").textContent = "Туннель ведёт только на контрольный адрес Mac.";
   submit("read");
 };
+let inboxTimer, inboxBusy = false;
+function watchInbox() {
+  clearTimeout(inboxTimer);
+  inboxTimer = setTimeout(async () => {
+    const selected = account;
+    if (busy || document.hidden || inboxBusy) return watchInbox();
+    inboxBusy = true;
+    try {
+      const {notice} = await request("inbox", {});
+      if (account !== selected) return;
+      $("inbox").hidden = !notice;
+      if (notice) {
+        $("inbox-body").textContent = notice.body;
+        $("open-inbox").textContent = notice.button;
+        $("open-inbox").onclick = () => {
+          $("inbox").hidden = true;
+          submit("notice", {id:notice.id});
+        };
+      }
+    } catch {
+      $("inbox").hidden = true;
+    } finally {
+      inboxBusy = false;
+      watchInbox();
+    }
+  }, 3200);
+}
 function sendFamilyMessage(photo) {
   const text = $("message").value.trim();
   if (busy || (!text && !photo)) return;

@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import re
+import secrets
 import signal
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from .telegram import GROUP, STAFF, TOPICS, Telegram, configuration
 class Family:
     def __init__(self, bot):
         self.bot = bot
+        self.inbox = {}
         self.lock = asyncio.Lock()
 
     async def unanswered(self, uid):
@@ -42,7 +45,30 @@ class Family:
         if type(uid) is not int or uid not in BUYERS:
             raise ValueError("Invalid user")
         note = None
-        if op == "start":
+        if op == "notify":
+            body, button, callback = data["body"], data["button"], data["callback"]
+            if (
+                not re.fullmatch(r"ui2:(?:v|t|check:[1-9][0-9]{0,18})", callback)
+                or len(body) > 512
+                or len(button) > 60
+                or cases.PRIVATE.search(body + " " + button)
+            ):
+                raise ValueError("Invalid notice")
+            self.bot.sent += 1
+            self.bot.cfg.vpn.notices[uid] = (self.bot.sent, callback)
+            self.inbox[uid] = {"id": secrets.token_hex(12), "body": body, "button": button}
+            return {"accepted": True}
+        if op == "inbox":
+            return {"notice": self.inbox.get(uid)}
+        if op == "notice":
+            if uid not in self.inbox or self.inbox[uid]["id"] != data["value"]:
+                raise ValueError("Stale notification")
+            reference, action = self.bot.cfg.vpn.notices[uid]
+            note = await self.bot.input(uid, data=action, reference=reference)
+            if not note:
+                self.inbox.pop(uid)
+                self.bot.cfg.vpn.notices.pop(uid, None)
+        elif op == "start":
             await self.bot.input(uid, text="/start")
         elif op == "callback":
             note = await self.bot.input(uid, data=data["value"])

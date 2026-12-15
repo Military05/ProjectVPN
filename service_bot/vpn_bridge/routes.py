@@ -15,6 +15,16 @@ class Request:
     action: str = "ui2:v"
 
 
+def notice_button(cfg, event):
+    return (
+        enabled(cfg, event.uid)
+        and event.private
+        and event.chat == event.uid
+        and re.fullmatch(r"ui2:(?:v|t|check:[1-9][0-9]{0,18})", event.action or "")
+        and cfg.vpn.notices.get(event.uid) == (event.reference, event.action)
+    )
+
+
 async def start(db, cfg, event):
     if not enabled(cfg, event.uid):
         return "Откройте /menu"

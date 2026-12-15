@@ -24,6 +24,7 @@ class Endpoint:
     base: str
     key: str = field(repr=False)
     admin: bool = False
+    notices: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
         match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", self.base)

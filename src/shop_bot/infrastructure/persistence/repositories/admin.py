@@ -38,7 +38,7 @@ class AdminRepository:
         result = await self.connection.execute(query)
         return list(result.mappings().all())
 
-    async def get_tariff(self, tariff_id: int) -> Mapping[str, Any] | None:
+    async def get_tariff(self, tariff_id: int, *, lock: bool = False) -> Mapping[str, Any] | None:
         query: Select[Any] = (
             select(
                 tariffs.c.tariff_id,
@@ -54,6 +54,8 @@ class AdminRepository:
             .limit(1)
         )
 
+        if lock:
+            query = query.with_for_update(read=True)
         result = await self.connection.execute(query)
         return result.mappings().first()
 
@@ -101,6 +103,6 @@ class AdminRepository:
             "is_enabled": is_enabled,
         }
 
-    async def get_tariff_entity(self, tariff_id: int) -> Tariff | None:
-        row = await self.get_tariff(tariff_id)
+    async def get_tariff_entity(self, tariff_id: int, *, lock: bool = False) -> Tariff | None:
+        row = await self.get_tariff(tariff_id, lock=lock)
         return tariff_from_row(row) if row is not None else None

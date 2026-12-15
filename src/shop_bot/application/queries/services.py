@@ -23,6 +23,13 @@ class BotQueryService:
         async with self.uow_factory() as uow:
             return [dict(row) for row in await uow.admin.list_tariffs(include_disabled=False)]
 
+    async def periods(self, *, telegram_id: int, before: int | None = None) -> dict[str, Any]:
+        async with self.uow_factory() as uow:
+            owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+            rows = await uow.subscriptions.period_history(owner["user_id"], before, 6) if owner else []
+        return {"periods": [dict(row) for row in rows[:5]],
+                "next_before": rows[4]["subscription_period_id"] if len(rows) > 5 else None}
+
     async def get_dashboard(self, *, telegram_id: int) -> dict[str, Any]:
         now = self.clock()
         async with self.uow_factory() as uow:
@@ -30,6 +37,7 @@ class BotQueryService:
             if user is None:
                 return {"user": None, "subscription": None, "vpn_configuration": None}
             user_id = int(user["user_id"])
+            details = await uow.subscriptions.account_state(user_id)
             coverage = await uow.subscriptions.get_current_access_for_user(
                 user_id, now, include_scheduled=True
             )
@@ -45,11 +53,19 @@ class BotQueryService:
                         state = await uow.expiry.get_state(int(candidate["vpn_configuration_id"]))
                         paid_until = subscription.get("access_until") or subscription["expires_at"]
                         sync = self._expiry_payload(state, paid_until)
+        until = (subscription.get("access_until") or subscription["expires_at"]) if subscription else None
+        profile = self._vpn_payload(vpn)
         return {
+            "account": {
+                **details, "as_of": now, "remaining_seconds": max(0, int((until - now).total_seconds())) if until else None,
+                "location": vpn["server_name"] if vpn else details.get("pending_location"),
+                "profile_state": "ready" if profile else "preparing" if subscription else "absent",
+                "last_verified_at": sync.get("checked_at") if sync else None,
+            },
             "user": {"user_id": user_id, "name_or_nick": str(user["name_or_nick"])},
             "subscription": self._subscription_payload(subscription),
             "next_starts_at": coverage.get("next_starts_at") if coverage else None,
-            "vpn_configuration": self._vpn_payload(vpn),
+            "vpn_configuration": profile,
             "expiry_sync": sync,
         }
 

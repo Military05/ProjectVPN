@@ -5,7 +5,7 @@ from datetime import datetime
 from itertools import chain, groupby
 from typing import Any
 
-from sqlalchemy import Select, and_, select, update
+from sqlalchemy import Select, and_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.domain.entities.subscription import Subscription, SubscriptionPeriod
@@ -44,6 +44,67 @@ class SubscriptionRepository:
     ) -> None:
         self.on_change = on_change
         self.connection = connection
+
+    async def account_state(self, user_id: int) -> Mapping[str, Any]:
+        # Only the pending action and latest state. Never return credentials or a second profile.
+        result = await self.connection.execute(text("""
+            SELECT latest.status AS latest_status, latest.tariff_name AS last_tariff,
+                   change.payment_order_id AS plan_order_id, change.status AS plan_state,
+                   change.snapshot->>'new_name' AS plan_name, change.switch_at,
+                   issue.payment_order_id AS delivery_order_id, issue.status AS delivery_status,
+                   issue.server_name AS pending_location
+            FROM (VALUES (CAST(:owner AS bigint))) AS owner(id)
+            LEFT JOIN LATERAL (
+                SELECT s.status, t.tariff_name FROM subscriptions s JOIN tariffs t USING(tariff_id)
+                WHERE s.user_id=owner.id
+                ORDER BY (s.status='active') DESC, s.created_at DESC, s.subscription_id DESC LIMIT 1
+            ) latest ON true
+            LEFT JOIN LATERAL (
+                SELECT t.payment_order_id, t.status, t.snapshot, t.switch_at
+                FROM tariff_transitions t JOIN payment_orders o USING(payment_order_id)
+                WHERE t.user_id=owner.id AND o.user_id=owner.id AND o.status='paid'
+                    AND t.status IN ('scheduled','review','refund_requested')
+                ORDER BY t.updated_at DESC, t.transition_id DESC LIMIT 1
+            ) change ON true
+            LEFT JOIN LATERAL (
+                SELECT o.payment_order_id, f.status, s.server_name
+                FROM payment_orders o JOIN access_fulfillments f USING(payment_order_id)
+                LEFT JOIN servers s ON s.server_id=f.requested_server_id
+                WHERE o.user_id=owner.id AND o.status='paid'
+                    AND f.status IN ('paid_waiting','issuing','review','refund_requested')
+                ORDER BY o.created_at DESC, o.payment_order_id DESC LIMIT 1
+            ) issue ON true
+        """), {"owner": user_id})
+        return result.mappings().one()
+
+    async def period_history(self, user_id: int, before: int | None, limit: int) -> list[Mapping[str, Any]]:
+        result = await self.connection.execute(text("""
+            SELECT p.subscription_period_id, p.starts_at, p.expires_at, p.is_paid,
+                   t.tariff_name, o.payment_order_id, s.status AS subscription_status,
+                   CASE
+                     WHEN NOT p.is_paid AND EXISTS (
+                       SELECT 1 FROM provider_transactions r WHERE r.payment_order_id=o.payment_order_id
+                        AND r.transaction_type IN ('refund','refund_succeeded') AND r.transaction_status='succeeded'
+                     ) THEN 'refund'
+                     WHEN NOT p.is_paid THEN 'unpaid'
+                     WHEN EXISTS (SELECT 1 FROM capacity_compensations c
+                                  WHERE c.subscription_period_id=p.subscription_period_id) THEN 'compensation'
+                     WHEN o.metadata ? 'manual_settlement' THEN 'manual'
+                     WHEN o.payment_order_id IS NOT NULL THEN 'payment'
+                     ELSE 'recorded'
+                   END AS reason
+            FROM subscriptions s JOIN subscription_periods p USING(subscription_id)
+            JOIN tariffs t USING(tariff_id)
+            LEFT JOIN payment_orders o ON o.payment_order_id=p.payment_order_id AND o.user_id=s.user_id
+            WHERE s.user_id=:owner AND (
+                CAST(:before AS bigint) IS NULL OR (p.starts_at,p.subscription_period_id) < (
+                    SELECT prior.starts_at, prior.subscription_period_id FROM subscription_periods prior
+                    JOIN subscriptions source ON source.subscription_id=prior.subscription_id
+                    WHERE prior.subscription_period_id=:before AND source.user_id=:owner
+                ))
+            ORDER BY p.starts_at DESC, p.subscription_period_id DESC LIMIT :limit
+        """), {"owner": user_id, "before": before, "limit": limit})
+        return list(result.mappings())
 
     async def lock_active_subscription_for_user(self, user_id: int) -> Mapping[str, Any] | None:
         # A first purchase has no subscription row to lock. Serialize writers

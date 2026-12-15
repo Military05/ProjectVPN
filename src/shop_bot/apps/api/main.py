@@ -20,7 +20,7 @@ from shop_bot.apps.api.routes import (
 from shop_bot.bootstrap.container import build_container
 from shop_bot.bootstrap.seed_demo import seed_demo_data
 from shop_bot.core.config import Settings, get_settings
-from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError, SalesPaused, ValidationError
+from shop_bot.core.exceptions import CapacityUnavailable, ConflictError, NotFoundError, OfferChanged, SalesPaused, ValidationError
 from shop_bot.core.observability import instrument_fastapi
 from shop_bot.core.shutdown import DrainRequests
 from shop_bot.core.telemetry import OperationMiddleware, effect
@@ -81,6 +81,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={"detail": str(exc)},
         )
+
+    @app.exception_handler(OfferChanged)
+    async def offer_changed_handler(request: Request, exc: OfferChanged) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"code": "offer_changed", "detail": str(exc)})
 
     @app.exception_handler(SalesPaused)
     async def sales_paused_handler(request: Request, exc: SalesPaused) -> JSONResponse:

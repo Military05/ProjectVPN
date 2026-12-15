@@ -27,12 +27,28 @@ def _amount(order: BotOrderStatus) -> str:
     return escape(_format_price(order.amount_minor, order.currency))
 
 
+def _details(order: BotOrderStatus) -> list[str]:
+    parts = []
+    if order.tariff_name:
+        parts.append(escape(" ".join(order.tariff_name.split())[:80]) +
+                     (f" · {order.period_days} дн." if order.period_days else ""))
+    if order.refunded_minor:
+        refund = escape(_format_price(order.refunded_minor, order.currency))
+        if order.refunded_minor <= order.amount_minor and order.state != "disputed":
+            net = escape(_format_price(order.amount_minor - order.refunded_minor, order.currency))
+            parts.append(f"Возвращено {refund} · Итог {net}")
+        else:
+            parts.append(f"Возвращено {refund} · Сумма на проверке")
+    return parts
+
+
 def history_view(history: BotOrderHistory) -> tuple[str, InlineKeyboardMarkup]:
     lines = ["<b>История заказов</b>"]
     rows = []
     for order in history.orders:
         reference = f"№{order.payment_order_id}"
         lines.extend(["", f"<b>{reference}</b> · {_amount(order)} · {STATES[order.state]}", _time(order.created_at)])
+        lines.extend(_details(order))
         action = "Проверить оплату" if order.state in {"pending", "checking", "unavailable"} else "Подробнее"
         rows.append([_callback_button(f"{action} · {reference}", f"ui2:check:{order.payment_order_id}")])
     if not history.orders:
@@ -40,7 +56,7 @@ def history_view(history: BotOrderHistory) -> tuple[str, InlineKeyboardMarkup]:
         rows.append([_callback_button("Выбрать тариф", "ui2:t")])
     if history.next_before is not None:
         rows.append([_callback_button("Более ранние заказы", f"ui2:orders:{history.next_before}")])
-    rows.append([_callback_button("Главное меню", "ui2:h")])
+    rows.append([_callback_button("История периодов", "ui2:periods"), _callback_button("Главное меню", "ui2:h")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -97,8 +113,7 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
         lines.append("Если вы уже оплатили заказ, дождитесь подтверждения.")
     elif order.state == "refunded":
         lines.append("Возврат подтверждён платёжным сервисом.")
-    if order.refunded_minor:
-        lines.append(f"Возвращено {escape(_format_price(order.refunded_minor, order.currency))}.")
+    lines.extend(_details(order))
     if order.last_checked_at:
         lines.append(f"Последняя проверка · {_time(order.last_checked_at)}")
     if order.requested_at and (not order.last_checked_at or order.requested_at > order.last_checked_at):

@@ -34,6 +34,7 @@ API_CONTRACT = {
     ("POST", "/admin/capacity/compensations"),
     ("POST", "/bot/orders"),
     ("GET", "/bot/orders"),
+    ("GET", "/bot/periods"),
     ("POST", "/bot/orders/{payment_order_id}/check"),
     ("GET", "/admin/tariffs"),
     ("POST", "/admin/tariffs"),

@@ -11,10 +11,11 @@ from uuid import UUID
 
 import httpx
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from shop_bot.core.exceptions import CapacityUnavailable, SalesPaused
+from shop_bot.core.exceptions import CapacityUnavailable, OfferChanged, SalesPaused
 
 from shop_bot.apps.bot.clients.backend_api import BackendApiClient
 from shop_bot.apps.bot.keyboards import (
@@ -42,6 +43,9 @@ from shop_bot.apps.bot.keyboards import (
     route_loading_keyboard,
     tariff_refresh_keyboard,
     tariffs_keyboard,
+)
+from shop_bot.apps.bot.account_views import (
+    account_navigation, parse_confirmation, payment_preview, period_view, subscription_view,
 )
 from shop_bot.apps.bot.payment_views import history_view, order_view, retry_view
 from shop_bot.apps.bot.notification_views import notification_view, notifications_entry, preference_change
@@ -145,6 +149,11 @@ class BotMessagePresenter:
     ) -> Message | None:
         source = callback.message
         if not isinstance(source, Message):
+            if source and callback.bot and source.chat.type == "private" and source.chat.id == callback.from_user.id:
+                return await callback.bot.send_message(
+                    chat_id=callback.from_user.id, text=text, reply_markup=reply_markup,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
             return None
         if preserve_source or _requires_new_message(source):
             return await source.answer(
@@ -152,12 +161,9 @@ class BotMessagePresenter:
                 reply_markup=reply_markup,
                 disable_web_page_preview=disable_web_page_preview,
             )
-        await source.edit_text(
-            text,
-            reply_markup=reply_markup,
-            disable_web_page_preview=disable_web_page_preview,
+        return await self.replace_message(
+            source, text, reply_markup=reply_markup, disable_web_page_preview=disable_web_page_preview,
         )
-        return source
 
     @staticmethod
     async def replace_message(
@@ -166,12 +172,23 @@ class BotMessagePresenter:
         *,
         reply_markup: InlineKeyboardMarkup | None = None,
         disable_web_page_preview: bool = True,
-    ) -> None:
-        await message.edit_text(
-            text,
-            reply_markup=reply_markup,
-            disable_web_page_preview=disable_web_page_preview,
-        )
+    ) -> Message:
+        try:
+            await message.edit_text(
+                text, reply_markup=reply_markup, disable_web_page_preview=disable_web_page_preview,
+            )
+        except TelegramBadRequest as exc:
+            detail = exc.message.lower()
+            if "message is not modified" in detail:
+                return message
+            if (message.chat.type != "private" or not any(marker in detail for marker in (
+                "message to edit not found", "message can't be edited", "message_id_invalid",
+            ))):
+                raise
+            return await message.answer(
+                text, reply_markup=reply_markup, disable_web_page_preview=disable_web_page_preview,
+            )
+        return message
 
 
 class TelegramBotController:
@@ -194,6 +211,9 @@ class TelegramBotController:
 
     def build_router(self) -> Router:
         router = Router()
+        # All account, purchase and profile responses belong in the customer's private chat.
+        router.message.filter(F.chat.type == "private")
+        router.callback_query.filter(F.message.chat.type == "private")
 
         router.message.register(self.start, Command("start"))
         router.message.register(self.menu, Command("menu"))
@@ -223,6 +243,9 @@ class TelegramBotController:
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:watch:"))
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:dc:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
+        router.callback_query.register(self.account_callback, F.data.in_({"ui2:sub", "ui2:periods", "ui2:settings"}))
+        router.callback_query.register(self.account_callback, F.data.startswith("ui2:periods:"))
+        router.callback_query.register(self.confirm_checkout, F.data.startswith("ui2:ok:"))
         router.callback_query.register(self.message_settings, F.data.startswith("ui2:msg:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
@@ -346,17 +369,12 @@ class TelegramBotController:
             await self._render_stale_callback(callback)
             return
         tariff_id, intent_id = parsed
-        if not await self._deduplicator.ensure_once(
-            key=f"telegram:ui2:intent:{callback.from_user.id}:{tariff_id}:{intent_id}",
-            ttl_seconds=self._dedup_ttl_seconds,
-        ):
-            return
         if getattr(self._backend, "capacity_enabled", False) is True:
             target = await self._presenter.render_callback(callback, "Проверяю свободные места…")
             if target:
                 await self._show_locations(target, callback.from_user.id, tariff_id, intent_id)
             return
-        await self._create_order(callback, tariff_id=tariff_id, intent_id=intent_id)
+        await self._preview_order(callback, tariff_id, intent_id)
 
     async def _show_locations(
         self, target: Message, telegram_id: int, tariff_id: int, intent_id: str, *, lost: bool = False,
@@ -512,7 +530,7 @@ class TelegramBotController:
         parsed = _parse_order_callback(f"ui2:o:{parts[2]}:{parts[4]}", prefix="ui2:o:")
         if not parsed:
             return await self._render_stale_callback(callback)
-        await self._create_order(callback, tariff_id=parsed[0], intent_id=parsed[1], server_id=int(parts[3]))
+        await self._preview_order(callback, parsed[0], parsed[1], server_id=int(parts[3]))
 
     async def retry_order_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
@@ -522,7 +540,84 @@ class TelegramBotController:
             await self._render_stale_callback(callback)
             return
         tariff_id, intent_id = parsed
-        await self._create_order(callback, tariff_id=tariff_id, intent_id=intent_id)
+        await self._preview_order(callback, tariff_id, intent_id)
+
+    async def account_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        data = callback.data or ""
+        if data == "ui2:settings":
+            if getattr(self._backend, "messages_enabled", False) is True:
+                await self._preferences(callback, "open")
+            else:
+                await self._presenter.render_callback(
+                    callback, "<b>Настройки</b>\n\nУведомления пока выключены. "
+                    "Проверить состояние заказа можно в разделе «Платежи».",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="Платежи", callback_data="ui2:orders")],
+                        [InlineKeyboardButton(text="Домой", callback_data="ui2:h")],
+                    ]), preserve_source=_is_artifact_source(callback),
+                )
+            return
+        before = None
+        if data.startswith("ui2:periods:"):
+            raw = data.removeprefix("ui2:periods:")
+            if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63:
+                return await self._render_stale_callback(callback)
+            before = int(raw)
+        target = await self._presenter.render_callback(
+            callback, "Обновляю данные…", preserve_source=_is_artifact_source(callback),
+        )
+        if target is None:
+            return
+        try:
+            if data == "ui2:sub":
+                body, markup = subscription_view(await self._backend.get_dashboard(telegram_id=callback.from_user.id))
+            else:
+                body, markup = period_view(await self._backend.period_history(callback.from_user.id, before))
+        except (ValueError, httpx.HTTPError):
+            body = "Данные временно недоступны. Подписка и заказы сохранены."
+            markup = with_support(InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Повторить", callback_data=data)],
+                [InlineKeyboardButton(text="Домой", callback_data="ui2:h")],
+            ]), self._support)
+        await self._presenter.replace_message(target, body, reply_markup=markup)
+
+    async def _preview_order(
+        self, callback: CallbackQuery, tariff_id: int, intent_id: str, server_id: int | None = None,
+    ) -> None:
+        target = await self._presenter.render_callback(
+            callback, "Уточняю условия…", preserve_source=_is_artifact_source(callback),
+        )
+        if target is None:
+            return
+        try:
+            tariffs = await self._backend.list_tariffs()
+            tariff = next((item for item in tariffs if item.tariff_id == tariff_id and item.is_enabled), None)
+            if not tariff:
+                return await self._presenter.replace_message(target, TARIFF_STALE_TEXT, reply_markup=tariff_refresh_keyboard())
+            location = None
+            if server_id:
+                offer = await self._backend.capacity_offer(callback.from_user.id, tariff_id, server_id)
+                place = next((item for item in offer["locations"] if item["server_id"] == server_id), None)
+                if not place or place.get("transition"):
+                    return await self._show_locations(target, callback.from_user.id, tariff_id, intent_id)
+                location = place["name"]
+            body, markup = payment_preview(callback.from_user.id, tariff, intent_id, server_id, location)
+        except (ValueError, httpx.HTTPError):
+            body, markup = "Не удалось уточнить условия. Новый счёт не выставлен.", tariff_refresh_keyboard()
+        await self._presenter.replace_message(target, body, reply_markup=markup)
+
+    async def confirm_checkout(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        terms = parse_confirmation(callback.data or "")
+        if not terms:
+            return await self._render_stale_callback(callback)
+        tariff_id, server_id, intent, tag = terms
+        await self._create_order(
+            callback, tariff_id=tariff_id, server_id=server_id, intent_id=intent, confirmed_offer=tag,
+        )
 
     async def message_settings(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
@@ -530,7 +625,9 @@ class TelegramBotController:
         if getattr(self._backend, "messages_enabled", False) is not True:
             await self._home_from_callback(callback)
             return
-        action = (callback.data or "").removeprefix("ui2:msg:")
+        await self._preferences(callback, (callback.data or "").removeprefix("ui2:msg:"))
+
+    async def _preferences(self, callback: CallbackQuery, action: str) -> None:
         try:
             changes = preference_change(action)
             prefs = await self._backend.notifications(callback.from_user.id, changes)
@@ -621,9 +718,8 @@ class TelegramBotController:
                 reply_markup=with_support(backend_error_keyboard("h"), self._support),
             )
             return
-        text, keyboard = _home_screen(dashboard)
-        if getattr(self._backend, "messages_enabled", False) is True:
-            keyboard = notifications_entry(keyboard)
+        text, _ = _home_screen(dashboard)
+        keyboard = account_navigation(dashboard)
         await self._presenter.replace_message(target, text, reply_markup=keyboard)
 
     async def _home_from_callback(self, callback: CallbackQuery) -> None:
@@ -645,9 +741,8 @@ class TelegramBotController:
                 reply_markup=with_support(backend_error_keyboard("h"), self._support),
             )
             return
-        text, keyboard = _home_screen(dashboard)
-        if getattr(self._backend, "messages_enabled", False) is True:
-            keyboard = notifications_entry(keyboard)
+        text, _ = _home_screen(dashboard)
+        keyboard = account_navigation(dashboard)
         await self._presenter.replace_message(target, text, reply_markup=keyboard)
 
     async def _tariffs_from_message(self, message: Message) -> None:
@@ -737,7 +832,7 @@ class TelegramBotController:
             callback,
             MY_VPN_LOADING_TEXT,
             reply_markup=route_loading_keyboard(),
-            preserve_source=_is_artifact_source(callback),
+            preserve_source=True,
         )
         if target is None:
             return
@@ -763,6 +858,7 @@ class TelegramBotController:
         intent_id: str,
         server_id: int | None = None,
         transition_id: str | None = None,
+        confirmed_offer: str | None = None,
     ) -> None:
         target = await self._presenter.render_callback(
             callback,
@@ -779,9 +875,16 @@ class TelegramBotController:
                 intent_id=intent_id,
                 server_id=server_id,
                 **({"transition_id": transition_id} if transition_id else {}),
+                **({"confirmed_offer": confirmed_offer} if confirmed_offer else {}),
                 username=callback.from_user.username,
                 name_or_nick=_display_name(callback),
             )
+        except OfferChanged:
+            await self._presenter.replace_message(
+                target, "Цена или условия изменились. Новый счёт не создан. Выберите актуальный тариф.",
+                reply_markup=tariff_refresh_keyboard(),
+            )
+            return
         except SalesPaused:
             await self._presenter.replace_message(
                 target, SALES_PAUSED_TEXT,
@@ -884,11 +987,15 @@ class TelegramBotController:
         )
 
     async def _render_stale_callback(self, callback: CallbackQuery) -> None:
+        try:
+            dashboard = await self._backend.get_dashboard(telegram_id=callback.from_user.id)
+            summary, _ = _home_screen(dashboard)
+            body = "Эта кнопка устарела. Показываю текущее состояние.\n\n" + summary
+            markup = account_navigation(dashboard)
+        except (ValueError, httpx.HTTPError, AttributeError):
+            body, markup = STALE_ACTION_TEXT, home_only_keyboard()
         await self._presenter.render_callback(
-            callback,
-            STALE_ACTION_TEXT,
-            reply_markup=home_only_keyboard(),
-            preserve_source=_is_artifact_source(callback),
+            callback, body, reply_markup=markup, preserve_source=_is_artifact_source(callback),
         )
 
     async def _register_message_user(self, message: Message) -> None:
@@ -913,7 +1020,13 @@ class TelegramBotController:
 
     async def _accept_callback(self, callback: CallbackQuery) -> bool:
         # UI contract: acknowledge Telegram before Redis/backend/network work.
-        await callback.answer()
+        try:
+            await callback.answer()
+        except TelegramBadRequest as exc:
+            if "query is too old" not in exc.message.lower() and "query id is invalid" not in exc.message.lower():
+                raise
+            await self._render_stale_callback(callback)
+            return False
         return await self._deduplicator.ensure_once(
             key=f"telegram:callback:{callback.from_user.id}:{callback.id}",
             ttl_seconds=self._dedup_ttl_seconds,
@@ -974,6 +1087,12 @@ def _home_screen(
     dashboard: BotDashboardResponse,
 ) -> tuple[str, InlineKeyboardMarkup]:
     if dashboard.subscription is None:
+        if dashboard.account and dashboard.account.latest_status == "paused":
+            return "<b>Подписка на паузе</b>\n\nУточните условия возобновления в поддержке.", home_inactive_keyboard()
+        if dashboard.account and dashboard.account.delivery_order_id:
+            return (f"<b>Заказ №{dashboard.account.delivery_order_id}</b>\n\n"
+                    "Оплата получена. Проверьте статус выдачи в заказе. Повторно платить не нужно.",
+                    home_active_pending_keyboard())
         if dashboard.next_starts_at:
             return _scheduled_access(dashboard.next_starts_at), home_inactive_keyboard()
         return (
@@ -1064,6 +1183,7 @@ def _tariffs_text(tariffs: list[TariffResponse]) -> str:
 
 
 def _payment_ready_text(order: BotCreateOrderResponse) -> str:
+    duration = f"Длительность · {order.period_days} дн.\n" if order.period_days else ""
     hold = ""
     if order.switch_at:
         hold = f"Переход после оплаченного срока — {order.switch_at.astimezone(UTC):%d.%m.%Y %H:%M} UTC.\n\n"
@@ -1071,8 +1191,8 @@ def _payment_ready_text(order: BotCreateOrderResponse) -> str:
         hold = f"Место забронировано до {order.reserved_until.astimezone(UTC):%d.%m %H:%M} UTC.\n\n"
     return (
         f"<b>Заказ #{order.payment_order_id}</b>\n\n"
-        f"Тариф: {escape(order.tariff_name)}\n"
-        f"К оплате: <b>{escape(_format_price(order.amount_minor, order.currency))}</b>\n\n"
+        f"Тариф · {escape(order.tariff_name)}\n"
+        f"{duration}К оплате · <b>{escape(_format_price(order.amount_minor, order.currency))}</b>\n\n"
         f"{hold}1. Откройте страницу оплаты.\n"
         "2. Вернитесь в бот и нажмите «Проверить оплату»."
     )
@@ -1199,4 +1319,4 @@ def _is_artifact_source(callback: CallbackQuery) -> bool:
         "Тестовая оплата",
         "Оплата ещё не подтверждена",
     )
-    return any(text.startswith(header) for header in artifact_headers)
+    return "vless://" in text or any(text.startswith(header) for header in artifact_headers)

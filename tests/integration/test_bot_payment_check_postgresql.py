@@ -185,3 +185,45 @@ async def test_refund_dispute_scheduled_and_expired_states_are_distinct(session)
     for stage, message in [("scheduled", "начнётся"), ("ended", "завершён"), ("ready", "Доступ выдан")]:
         order = BotOrderStatus(**{**partial.model_dump(), "issuance": stage})
         assert message in order_view(order)[0]
+
+
+async def test_account_pages_are_bounded_by_owner_even_for_equal_timestamps(session):
+    from shop_bot.apps.bot.account_views import subscription_view
+    from shop_bot.schemas.bot import BotDashboardResponse
+
+    lab, _, client = session
+    await lab.pay()
+    dashboard = BotDashboardResponse.model_validate(await lab.queries.bot.get_dashboard(telegram_id=TELEGRAM))
+    assert dashboard.account.remaining_seconds == 30 * 86400
+    assert "данные обновляются" in subscription_view(dashboard)[0]
+    async with lab.uow() as uow:
+        await uow.connection.exec_driver_sql("""
+            INSERT INTO payment_orders(user_id, tariff_id, provider, status, amount_minor, currency,
+                                       requested_period_days, idempotency_key, created_at)
+            SELECT 1,1,'dummy','cancelled',9900,'RUB',30,'tied-'||i,now() - (i%2)*interval '2 days'
+            FROM generate_series(1,119) i
+        """)
+        await uow.connection.exec_driver_sql("""
+            INSERT INTO subscription_periods(subscription_id, starts_at, expires_at, is_paid)
+            SELECT 1,now() + interval '1 day',now() + interval '2 days',false FROM generate_series(1,119)
+        """)
+        other = await uow.users.create_user("other-account")
+        await uow.users.claim_telegram_id_contact(other, TELEGRAM + 1)
+    for is_order in (True, False):
+        seen, cursor = [], None
+        for _ in range(25):
+            if is_order:
+                page = await client.order_history(telegram_id=TELEGRAM, before=cursor)
+                seen.extend(item.payment_order_id for item in page.orders)
+                cursor = page.next_before
+            else:
+                page = await lab.queries.bot.periods(telegram_id=TELEGRAM, before=cursor)
+                seen.extend(item["subscription_period_id"] for item in page["periods"])
+                cursor = page["next_before"]
+            if not cursor:
+                break
+        assert len(seen) == len(set(seen)) == 120
+        if is_order:
+            assert not (await client.order_history(telegram_id=TELEGRAM + 1, before=seen[0])).orders
+        else:
+            assert not (await lab.queries.bot.periods(telegram_id=TELEGRAM + 1, before=seen[0]))["periods"]

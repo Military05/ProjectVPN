@@ -60,6 +60,7 @@ class BotTransitionDecision(BaseModel):
 
 
 class BotCreateOrderRequest(BaseModel):
+    confirmed_offer: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{16}$")
     transition_id: UUID | None = None
     server_id: int | None = Field(default=None, gt=0, lt=2**63)
     telegram_id: int
@@ -71,6 +72,7 @@ class BotCreateOrderRequest(BaseModel):
 
 
 class BotCreateOrderResponse(BaseModel):
+    period_days: int | None = None
     switch_at: datetime | None = None
     purchase_kind: str | None = None
     reserved_until: datetime | None = None
@@ -112,7 +114,44 @@ class DashboardExpirySync(BaseModel):
     support_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
 
 
+class AccountSummary(BaseModel):
+    as_of: datetime
+    latest_status: str | None = None
+    last_tariff: str | None = None
+    remaining_seconds: int | None = Field(default=None, ge=0)
+    profile_state: Literal["ready", "preparing", "absent"]
+    location: str | None = None
+    last_verified_at: datetime | None = None
+    plan_order_id: int | None = None
+    plan_state: str | None = None
+    plan_name: str | None = None
+    switch_at: datetime | None = None
+    delivery_order_id: int | None = None
+    delivery_status: str | None = None
+    traffic_bytes: int | None = Field(default=None, ge=0)
+    traffic_limit_bytes: int | None = Field(default=None, ge=0)
+    devices: int | None = Field(default=None, ge=0)
+    device_limit: int | None = Field(default=None, ge=0)
+
+
+class BotPeriod(BaseModel):
+    subscription_period_id: int
+    starts_at: datetime
+    expires_at: datetime
+    tariff_name: str
+    payment_order_id: int | None
+    subscription_status: str
+    is_paid: bool
+    reason: Literal["payment", "refund", "manual", "compensation", "unpaid", "recorded"]
+
+
+class BotPeriodHistory(BaseModel):
+    periods: list[BotPeriod]
+    next_before: int | None = None
+
+
 class BotDashboardResponse(BaseModel):
+    account: AccountSummary | None = None
     expiry_sync: DashboardExpirySync | None = None
     user: BotUserResponse | None = None
     subscription: DashboardSubscriptionResponse | None = None
@@ -137,6 +176,8 @@ class BotCheckOrderRequest(BaseModel):
 
 
 class BotOrderStatus(BaseModel):
+    tariff_name: str | None = None
+    period_days: int | None = None
     payment_order_id: int
     created_at: datetime
     amount_minor: int

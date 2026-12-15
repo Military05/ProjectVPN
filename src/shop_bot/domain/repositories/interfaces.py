@@ -43,7 +43,7 @@ class UserRepository(Protocol):
 
 
 class AdminRepository(Protocol):
-    async def get_tariff_entity(self, tariff_id: int) -> Tariff | None: ...
+    async def get_tariff_entity(self, tariff_id: int, *, lock: bool = False) -> Tariff | None: ...
 
     async def list_tariffs(self, *, include_disabled: bool = True) -> list[Row]: ...
 
@@ -59,6 +59,10 @@ class AdminRepository(Protocol):
 
 
 class SubscriptionRepository(Protocol):
+    async def account_state(self, user_id: int) -> Row: ...
+
+    async def period_history(self, user_id: int, before: int | None, limit: int) -> list[Row]: ...
+
     async def access_until(self, subscription_id: int, now: datetime) -> datetime | None: ...
 
     async def get_current_access_for_user(

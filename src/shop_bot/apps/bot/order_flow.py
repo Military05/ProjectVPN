@@ -24,6 +24,7 @@ class OrderBackend(Protocol):
         name_or_nick: str | None,
         server_id: int | None = None,
         transition_id: str | None = None,
+        confirmed_offer: str | None = None,
     ) -> BotCreateOrderResponse: ...
 
 
@@ -50,6 +51,7 @@ class OrderFlow:
         name_or_nick: str,
         server_id: int | None = None,
         transition_id: str | None = None,
+        confirmed_offer: str | None = None,
     ) -> OrderFlowResult:
         tariffs = await self._backend.list_tariffs()
         tariff = next(
@@ -73,5 +75,6 @@ class OrderFlow:
             name_or_nick=name_or_nick,
             **({"server_id": server_id} if server_id else {}),
             **({"transition_id": transition_id} if transition_id else {}),
+            **({"confirmed_offer": confirmed_offer} if confirmed_offer else {}),
         )
         return OrderFlowResult(tariff=tariff, order=order)

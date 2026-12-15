@@ -10,6 +10,10 @@ class ConflictError(ShopBotError):
     """Requested state transition conflicts with existing data."""
 
 
+class OfferChanged(ConflictError):
+    """The confirmed price or duration no longer applies."""
+
+
 class SalesPaused(ConflictError):
     """New purchases are temporarily suspended. Existing access is maintained."""
 

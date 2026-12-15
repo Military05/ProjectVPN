@@ -12,7 +12,8 @@ from shop_bot.core.telemetry import effect, link
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, PaymentGatewayRegistry, UnitOfWorkFactory
-from shop_bot.core.exceptions import ConflictError, NotFoundError, ValidationError
+from shop_bot.core.exceptions import ConflictError, NotFoundError, OfferChanged, ValidationError
+from shop_bot.domain.services.offer import offer_tag
 from shop_bot.domain.entities.payment import PaymentAttempt, PaymentOrder, PaymentStatus
 from shop_bot.domain.payments.models import PaymentIntent
 
@@ -48,6 +49,7 @@ class CreatePayment:
         name_or_nick: str | None = None,
         server_id: int | None = None,
         transition_id: UUID | None = None,
+        confirmed_offer: str | None = None,
     ) -> dict[str, Any]:
         provider_name = provider or self.default_provider
         prepared = await self._prepare_order(
@@ -57,7 +59,7 @@ class CreatePayment:
             idempotency_key=idempotency_key or uuid4().hex,
             username=username,
             name_or_nick=name_or_nick,
-            server_id=server_id, transition_id=transition_id,
+            server_id=server_id, transition_id=transition_id, confirmed_offer=confirmed_offer,
         )
         link(order_id=prepared.order.id)
         if not prepared.owns_creation_claim:
@@ -156,6 +158,7 @@ class CreatePayment:
         name_or_nick: str | None,
         server_id: int | None = None,
         transition_id: UUID | None = None,
+        confirmed_offer: str | None = None,
     ) -> PreparedPaymentOrder:
         async with self.uow_factory() as uow:
             user = await uow.users.get_entity_by_contact("telegram_id", str(telegram_id))
@@ -165,7 +168,13 @@ class CreatePayment:
                     username,
                     name_or_nick or username or f"telegram-{telegram_id}",
                 )
-            tariff = await uow.admin.get_tariff_entity(tariff_id)
+            tariff = (await uow.admin.get_tariff_entity(tariff_id, lock=True) if confirmed_offer
+                      else await uow.admin.get_tariff_entity(tariff_id))
+            if confirmed_offer and (not tariff or not tariff.is_enabled or confirmed_offer != offer_tag(
+                telegram_id, tariff_id, server_id, tariff.name, tariff.price.minor,
+                tariff.price.currency, tariff.period_days,
+            )):
+                raise OfferChanged("Offer changed, request a fresh quote")
             if tariff is None:
                 raise NotFoundError("Tariff was not found")
             if not tariff.is_enabled:
@@ -182,7 +191,7 @@ class CreatePayment:
                 amount=tariff.price,
                 requested_period_days=tariff.period_days,
                 idempotency_key=idempotency_key,
-                metadata={"telegram_id": telegram_id},
+                metadata={"telegram_id": telegram_id, "tariff_name": tariff.name},
             )
             resolved = await uow.payments.add_order_entity(candidate)
             if resolved.id is None:
@@ -355,7 +364,8 @@ class CreatePayment:
             "currency": order.amount.currency,
             "payment_url": attempt.payment_url,
             "provider_payment_id": attempt.provider_payment_id,
-            "tariff_name": tariff_name,
+            "tariff_name": order.metadata.get("tariff_name", tariff_name),
+            "period_days": order.requested_period_days,
             **({"purchase_kind": order.metadata["capacity"]["kind"],
                 "switch_at": order.metadata["capacity"].get("switch_at"),
                 "reserved_until": order.metadata["capacity"]["held_until"]} if "capacity" in order.metadata else {}),

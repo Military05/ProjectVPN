@@ -5,10 +5,10 @@ from typing import Any
 import httpx
 
 from shop_bot.core.config import Settings
-from shop_bot.core.exceptions import CapacityUnavailable, SalesPaused
+from shop_bot.core.exceptions import CapacityUnavailable, OfferChanged, SalesPaused
 from shop_bot.schemas.bot import (
     BotCreateOrderResponse, BotDashboardResponse, BotOrderHistory, BotOrderStatus, BotUserResponse, TariffResponse,
-    NotificationSettings,
+    BotPeriodHistory, NotificationSettings,
 )
 
 
@@ -113,6 +113,7 @@ class BackendApiClient:
         name_or_nick: str | None,
         server_id: int | None = None,
         transition_id: str | None = None,
+        confirmed_offer: str | None = None,
     ) -> BotCreateOrderResponse:
         response = await self._client.post(
             "/bot/orders",
@@ -121,12 +122,15 @@ class BackendApiClient:
                 "tariff_id": tariff_id,
                 **({"server_id": server_id} if server_id else {}),
                 **({"transition_id": transition_id} if transition_id else {}),
+                **({"confirmed_offer": confirmed_offer} if confirmed_offer else {}),
                 "provider": provider,
                 "idempotency_key": idempotency_key,
                 "username": username,
                 "name_or_nick": name_or_nick,
             },
         )
+        if response.status_code == 409 and response.json().get("code") == "offer_changed":
+            raise OfferChanged("Refresh the offer")
         if response.status_code == 409 and response.json().get("code") == "sales_paused":
             raise SalesPaused("New sales paused")
         if response.status_code == 409 and response.json().get("code") == "capacity_unavailable":
@@ -148,6 +152,14 @@ class BackendApiClient:
         response = await self._client.get("/bot/orders", params=params)
         response.raise_for_status()
         return BotOrderHistory.model_validate(response.json())
+
+    async def period_history(self, telegram_id: int, before: int | None = None) -> BotPeriodHistory:
+        params = {"telegram_id": telegram_id}
+        if before is not None:
+            params["before"] = before
+        response = await self._client.get("/bot/periods", params=params)
+        response.raise_for_status()
+        return BotPeriodHistory.model_validate(response.json())
 
     async def get_dashboard(self, *, telegram_id: int) -> BotDashboardResponse:
         response = await self._client.get("/bot/dashboard", params={"telegram_id": telegram_id})

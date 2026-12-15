@@ -96,6 +96,7 @@ class CheckOrder:
             state = "pending"
         return {
             "payment_order_id": row["payment_order_id"], "created_at": row["created_at"],
+            "tariff_name": row.get("tariff_name"), "period_days": row.get("requested_period_days"),
             "amount_minor": row["amount_minor"], "currency": row["currency"], "refunded_minor": refund,
             "state": state, "issuance": issuance, "starts_at": row["starts_at"] or row.get("switch_at"),
             "plan_revision": row.get("plan_revision") if row.get("plan_status") in ("scheduled", "review") else None,

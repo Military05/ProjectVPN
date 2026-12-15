@@ -417,3 +417,33 @@ async def test_shutdown_fences_unconfirmed_invoices_and_preserves_a_committed_re
     assert await store.scalar("SELECT count(*) FROM payment_attempts") == 2
     assert await store.scalar("SELECT count(*) FROM provider_transactions WHERE transaction_type='invoice_created'") == 1
     assert await store.scalar("SELECT count(*) FROM payment_cases") == 1
+
+
+async def test_two_confirmations_reject_stale_terms_and_keep_the_same_invoice(store):
+    from shop_bot.apps.bot.account_views import parse_confirmation, payment_preview
+    from shop_bot.core.exceptions import OfferChanged
+    from shop_bot.schemas.bot import TariffResponse
+
+    async def review():
+        tariff = TariffResponse.model_validate((await store.apps.admin.list_tariffs())[0])
+        _, keyboard = payment_preview(101, tariff, "FirstBuy_1", 1, "Amsterdam")
+        data = keyboard.inline_keyboard[0][0].callback_data
+        assert len(data.encode()) <= 64
+        tariff_id, server, intent, tag = parse_confirmation(data)
+        return dict(i=101, key=f"tg-ui2:101:{tariff_id}:{intent}", server_id=server, confirmed_offer=tag)
+
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+    first = await review()
+    async with store.uow() as uow:
+        await uow.connection.execute(text("UPDATE tariff_specs SET price_minor=1350,period_days=40"))
+    with pytest.raises(OfferChanged):
+        await store.buy(**first)
+    assert store.adapter.create_payment.await_count == 0
+    assert await store.scalar("SELECT count(*) FROM payment_orders") == 0
+    current = await review()
+    one, two = await asyncio.gather(store.buy(**current), store.buy(**current))
+    assert one["payment_order_id"] == two["payment_order_id"]
+    assert one["amount_minor"] == 1350 and two["period_days"] == 40
+    assert store.adapter.create_payment.await_count == 1
+    assert await store.scalar("SELECT count(*) FROM capacity_reservations") == 1

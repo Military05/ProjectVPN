@@ -5,13 +5,13 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     access_fulfillments, payment_cases, payment_check_requests as requests, payment_checks as checks, payment_effects,
-    payment_orders, provider_transactions, subscription_periods, vpn_configurations, tariff_transitions,
+    payment_orders, provider_transactions, subscription_periods, vpn_configurations, tariff_transitions, tariffs,
 )
 
 
@@ -127,6 +127,9 @@ class PaymentCheckRepository:
         ).correlate(payment_orders).scalar_subquery()
         stmt = select(
             o.payment_order_id, o.status, o.amount_minor, o.currency, o.created_at, o.provider,
+            o.requested_period_days, func.coalesce(o.metadata["tariff_name"].as_string(),
+                select(tariffs.c.tariff_name).where(tariffs.c.tariff_id == o.tariff_id).scalar_subquery(),
+            ).label("tariff_name"),
             c.status.label("check_status"), c.last_checked_at, c.requested_at, c.requested_by, c.last_reason,
             p.starts_at, p.expires_at, p.is_paid, disputed.label("disputed"), ready.label("ready"),
             refunds.label("refunded_minor"),
@@ -145,8 +148,12 @@ class PaymentCheckRepository:
         if order_id is not None:
             stmt = stmt.where(o.payment_order_id == order_id)
         if before is not None:
-            stmt = stmt.where(o.payment_order_id < before)
+            anchor = payment_orders.alias("owner_cursor").c
+            cursor = select(anchor.created_at, anchor.payment_order_id).where(
+                anchor.payment_order_id == before, anchor.user_id == user_id,
+            ).scalar_subquery()
+            stmt = stmt.where(tuple_(o.created_at, o.payment_order_id) < cursor)
         if lock:
             stmt = stmt.with_for_update(of=payment_orders)
-        stmt = stmt.order_by(o.payment_order_id.desc()).limit(6)
+        stmt = stmt.order_by(o.created_at.desc(), o.payment_order_id.desc()).limit(6)
         return list((await self.connection.execute(stmt)).mappings().all())

@@ -105,6 +105,7 @@ async def create_order_endpoint(
         provider=payload.provider,
         server_id=payload.server_id,
         transition_id=payload.transition_id,
+        confirmed_offer=payload.confirmed_offer,
         idempotency_key=payload.idempotency_key,
         username=payload.username,
         name_or_nick=payload.name_or_nick,

@@ -1,0 +1,30 @@
+# Add only for an isolated, closed staging group with an explicit HTTPS certificate.
+services:
+  bot:
+    profiles: ["pilot-bot"]
+  payment-gateway:
+    build: .
+    stop_grace_period: ${CONTAINER_STOP_SECONDS:-105}s
+    restart: unless-stopped
+    env_file:
+      - ${SHOPBOT_ENV_FILE:?Set the path to the dedicated staging profile}
+    environment:
+      SERVICE_MODE: api
+      HOST: 0.0.0.0
+      PORT: 8443
+      PILOT_TLS_CERT: /run/secrets/pilot_cert
+      PILOT_TLS_KEY: /run/secrets/pilot_key
+    secrets: [pilot_cert, pilot_key]
+    command: ["python", "-m", "shop_bot.apps.api.pilot_gateway"]
+    ports:
+      - "${PILOT_HTTPS_HOST:-127.0.0.1}:443:8443"
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
+secrets:
+  pilot_cert:
+    file: ${PILOT_TLS_CERT_FILE:?Set the absolute path to the certificate chain}
+  pilot_key:
+    file: ${PILOT_TLS_KEY_FILE:?Set the absolute path to the private key}

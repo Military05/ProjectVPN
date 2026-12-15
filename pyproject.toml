@@ -79,6 +79,7 @@ line-length = 100
 [tool.setuptools.package-data]
 shop_bot = [
   "apps/api/static/admin/*.html",
+  "apps/api/static/payment/*.html",
   "apps/api/static/admin/assets/*.css",
   "apps/api/static/admin/assets/*.js",
   "apps/bot/assets/*.jpg",

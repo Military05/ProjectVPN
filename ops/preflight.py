@@ -25,7 +25,7 @@ def public_https(value: str) -> bool:
     try:
         url = urlsplit(value)
         host = url.hostname
-        if not host or url.scheme != "https" or url.username or url.password or url.fragment:
+        if not host or url.scheme != "https" or url.username is not None or url.password is not None or url.fragment:
             return False
         if host.endswith((".invalid", ".example", ".local", ".localhost", ".test")) or "." not in host:
             return False
@@ -40,11 +40,22 @@ def public_https(value: str) -> bool:
 
 def inspect_profile(
     source: Path, expected: str, initial: bool, *, pilot: bool = False, network: bool = False,
+    gateway: bool = False, compare_with: Path | None = None,
 ) -> list[str]:
-    if not source.is_file() or source.is_symlink() or (source.stat().st_mode & 0o777) != 0o600:
+    if (not source.is_file() or source.is_symlink() or source.stat().st_uid != os.getuid()
+            or (source.stat().st_mode & 0o777) != 0o600):
         return ["use_private_regular_file_0600"]
     values = {k: v or "" for k, v in dotenv_values(source, interpolate=False).items()}
     bad = []
+    pilot = pilot or gateway
+    if compare_with or gateway:
+        from pilot_profile import overlaps, tls_issues
+        if compare_with:
+            bad.extend(overlaps(values, compare_with))
+        if gateway:
+            bad.extend(tls_issues(values))
+            if not values.get("BETA_TELEGRAM_IDS") or values["BETA_TELEGRAM_IDS"].strip() == "[]":
+                bad.append("BETA_TELEGRAM_IDS")
     external = expected == "production" or pilot or values.get("PAYMENT_DEFAULT_PROVIDER") == "yookassa"
     if values.get("APP_ENV") != expected:
         bad.append("APP_ENV")
@@ -116,6 +127,12 @@ def inspect_profile(
         os.environ.update(original)
     if settings.auto_seed_demo_data or settings.demo_node_auto_register or settings.debug:
         bad.append("disable_demo_and_debug")
+    if gateway:
+        from shop_bot.core.pilot import gateway_issues
+        if settings.capacity_managed_node_ids and settings.node_agent_status_max_clients <= 0:
+            bad.append("NODE_AGENT_STATUS_MAX_CLIENTS")
+        bad.extend(gateway_issues(settings, values.get("PUBLIC_API_BASE_URL", ""),
+                                  values.get("PUBLIC_PAYMENT_WEBHOOK_URL", ""), values.get("BOT_PUBLIC_USERNAME", "")))
     if pilot:
         if not settings.closed_beta_enabled:
             bad.append("closed_beta_participants_required")
@@ -149,12 +166,12 @@ def inspect_profile(
         if not external:
             bad.append("external_profile_required")
         else:
-            bad.extend(asyncio.run(check_endpoints(values, settings)))
+            bad.extend(asyncio.run(check_endpoints(values, settings, gateway=gateway)))
     return sorted(set(bad))
 
 
-async def check_endpoints(values: dict[str, str], settings: Settings) -> list[str]:
-    """Strict TLS, no redirects and no payment creation. Called only by explicit opt-in."""
+async def check_endpoints(values: dict[str, str], settings: Settings, *, gateway: bool = False) -> list[str]:
+    """Read-only checks, strict TLS and no payment creation. Called only by explicit opt-in."""
     from shop_bot.infrastructure.payments.yookassa import YooKassaAdapter
 
     async def probe(label: str, url: str) -> str | None:
@@ -173,6 +190,8 @@ async def check_endpoints(values: dict[str, str], settings: Settings) -> list[st
                         ok = response.status_code == 200 and json.loads(body) == {"status": "ready"}
                     else:
                         ok = 200 <= response.status_code < 300
+                        if gateway:
+                            ok = ok and response.headers.get("x-projectvpn-return") == "v1"
                     return None if ok else label + "_unexpected_response"
         except (ValueError, httpx.HTTPError):
             return label + "_dns_tls_or_http"
@@ -185,6 +204,21 @@ async def check_endpoints(values: dict[str, str], settings: Settings) -> list[st
             return "shop_identity_status_or_mode"
         return None
 
+    async def bot_identity() -> str | None:
+        # Never poll, send, delete a webhook or log a token here.
+        try:
+            from aiogram import Bot
+
+            async with asyncio.timeout(8), Bot(token=settings.bot_token) as bot:
+                me = await bot.get_me()
+                if not me.is_bot or me.id != bot.id or (me.username or "").lower() != settings.bot_public_username.lower():
+                    return "bot_identity_mismatch"
+                if (await bot.get_webhook_info()).url:
+                    return "bot_has_existing_webhook"
+        except Exception:
+            return "bot_identity_unavailable"
+        return None
+
     endpoints = [
         ("readiness", values["PUBLIC_API_BASE_URL"].rstrip("/") + "/health/ready"),
         ("webhook", values["PUBLIC_PAYMENT_WEBHOOK_URL"]),
@@ -192,7 +226,10 @@ async def check_endpoints(values: dict[str, str], settings: Settings) -> list[st
     ]
     if values["YOOKASSA_RETURN_URL"] != values["PAYMENT_RETURN_URL"]:
         endpoints.append(("provider_return", values["YOOKASSA_RETURN_URL"]))
-    return [error for error in await asyncio.gather(shop(), *(probe(*item) for item in endpoints)) if error]
+    checks = [shop(), *(probe(*item) for item in endpoints)]
+    if gateway:
+        checks.append(bot_identity())
+    return [error for error in await asyncio.gather(*checks) if error]
 
 
 if __name__ == "__main__":
@@ -201,21 +238,24 @@ if __name__ == "__main__":
     parser.add_argument("--environment", choices=("staging", "production"), required=True)
     parser.add_argument("--initialize-postgres", action="store_true")
     parser.add_argument("--pilot", action="store_true", help="Require a closed group and sales-ready external adapters")
-    parser.add_argument("--network", action="store_true", help="Check public TLS routes and merchant identity via GET")
+    parser.add_argument("--gateway", action="store_true", help="Require a closed staging gateway, local binds and certificate pair")
+    parser.add_argument("--compare-with", type=Path, help="Detect overlaps with another private profile without contacting it")
+    parser.add_argument("--network", action="store_true", help="Check TLS routes and merchant. With --gateway also read Telegram bot identity and webhook status.")
     args = parser.parse_args()
     network_attempted = False
     try:
-        issues = inspect_profile(args.profile, args.environment, args.initialize_postgres, pilot=args.pilot)
+        options = dict(pilot=args.pilot or args.gateway, gateway=args.gateway, compare_with=args.compare_with)
+        issues = inspect_profile(args.profile, args.environment, args.initialize_postgres, **options)
         heads = sorted(_heads())
         if len(heads) != 1:
             issues.append("multiple_schema_heads")
         if not issues and args.network:
-            if args.environment != "production" and not args.pilot:
+            if args.environment != "production" and not options["pilot"]:
                 issues.append("network_requires_external_pilot")
             else:
                 network_attempted = True
                 issues = inspect_profile(args.profile, args.environment, args.initialize_postgres,
-                                         pilot=args.pilot, network=True)
+                                         network=True, **options)
     except Exception as exc:
         issues = [type(exc).__name__]
         heads = []

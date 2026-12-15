@@ -38,13 +38,20 @@ class DrainRequests:
 
 
 class DrainServer(uvicorn.Server):
-    def __init__(self, application: FastAPI, settings: Settings) -> None:
+    def __init__(
+        self, application: FastAPI, settings: Settings, *, tls: tuple[str, str] | None = None,
+    ) -> None:
         self.application = application
         application.state.draining = False
+        # The dedicated public listener terminates TLS itself. Only the socket peer identifies the sender.
+        options = {} if tls is None else dict(
+            ssl_certfile=tls[0], ssl_keyfile=tls[1], proxy_headers=False,
+            server_header=False, ws="none", limit_concurrency=128,
+        )
         super().__init__(uvicorn.Config(
             application, host=settings.host, port=settings.port, reload=False,
             access_log=not settings.closed_beta_enabled,
-            timeout_graceful_shutdown=settings.shutdown_grace_seconds,
+            timeout_graceful_shutdown=settings.shutdown_grace_seconds, **options,
         ))
 
     def handle_exit(self, sig: int, frame: Any) -> None:

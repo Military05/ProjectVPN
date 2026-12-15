@@ -57,7 +57,7 @@ services:
       node-agent:
         condition: service_started
     ports:
-      - "8080:8080"
+      - "${API_PUBLISH_HOST:-127.0.0.1}:${API_PUBLISH_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health/ready"]
       interval: 5s
@@ -116,7 +116,7 @@ services:
       NODE_AGENT_IDEMPOTENCY_DB_PATH: /var/lib/shopbot-node-agent/idempotency.sqlite3
     command: ["python", "-m", "shop_bot"]
     ports:
-      - "8090:8090"
+      - "${AGENT_PUBLISH_HOST:-127.0.0.1}:${AGENT_PUBLISH_PORT:-8090}:8090"
     volumes:
       - node_agent_data:/var/lib/shopbot-node-agent
 

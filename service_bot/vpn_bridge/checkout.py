@@ -222,10 +222,9 @@ async def outcome(store, cfg, uid, token):
         return rejection(job["failure"])
     if job["state"] == "linked":
         number = job["payment_order_id"]
-        return (
-            f"Заказ VPN №{number}\n\nЗаказ создан. Проверьте состояние оплаты.",
-            [("Открыть заказ", f"ui2:check:{number}"), views.ORDERS, views.HOME],
-        )
+        async with Client(cfg.vpn, uid) as api:
+            item = await api.post(f"orders/{number}/check", request_id=f"family-created-{number}")
+            return views.detail(cfg, item)
     return (
         "Проверяем, принят ли заказ.\n\nНе создавайте новый заказ, мы повторим запрос автоматически.",
         [("Проверить ещё раз", f"ui2:recover:{token}"), views.ORDERS, views.HELP, views.HOME],

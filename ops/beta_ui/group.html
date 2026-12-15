@@ -53,13 +53,22 @@
       <section class="chat" aria-label="Диалог с ботом">
         <div class="chat-head">
           <div class="avatar" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-5 1 1-5a9 9 0 1 1 17-4Z"/><path d="M8 11h8m-8 4h5"/></svg></div>
-          <div><h2>Soter VPN</h2><p>Бот на этом Mac</p></div>
+          <div><h2 id="bot-name">Soter VPN</h2><p>Бот на этом Mac</p></div>
           <button id="restart">В начало</button>
         </div>
         <div class="dialog">
+          <img id="family-cover" hidden alt="">
           <div id="reply" aria-live="polite">Загружаем меню…</div>
           <div id="keyboard"></div>
         </div>
+        <form id="family-input" hidden>
+          <label for="message">Сообщение в Family</label>
+          <div class="compose">
+            <input id="message" maxlength="160" placeholder="Напишите вопрос или команду" autocomplete="off">
+            <button type="submit">Отправить</button>
+          </div>
+          <button type="button" class="link" id="photo">Отправить учебное фото</button>
+        </form>
         <div class="note">Здесь работают кнопки бота. Переписка остаётся на компьютере. Ссылки и ключи скрыты.</div>
       </section>
       <div class="summary">

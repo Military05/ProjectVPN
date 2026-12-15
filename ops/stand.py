@@ -262,6 +262,9 @@ def open_window(address: str, no_browser: bool) -> None:
 
 def run(args) -> None:
     require(sys.platform == "darwin" and os.geteuid() != 0, "non_root_macos_required")
+    family_pg = getattr(args, "family_pg_bin", None)
+    if family_pg:
+        args.group = True
     assets = args.assets.resolve(strict=True)
     for name in (XRAY, "panel2", "panel-v2/web/service/config.json"):
         require((assets / name).is_file(), "missing_stand_binaries")
@@ -279,6 +282,10 @@ def run(args) -> None:
         with contextlib.ExitStack() as stack:
             startup = GroupStartup() if args.group else None
             if startup:
+                if family_pg:
+                    from stand_family import family_files
+
+                    startup.files = {**startup.files, **family_files()}
                 server, address = stack.enter_context(serve(startup))
                 startup.serve_during_startup(server)
                 stack.callback(startup.stop_startup, server)
@@ -289,6 +296,10 @@ def run(args) -> None:
             (lab.folder / "shop").mkdir()
             migrate(lab.folder, lab.env)
             seed(lab.pg)
+            if family_pg:
+                from stand_family import launch
+
+                launch(lab, family_pg, stack)
             if args.group:
                 lab.env.update(BACKGROUND_SYNC_INTERVAL_SECONDS="5", VPN_EXPIRY_REPAIRS_PER_MINUTE="12",
                                VPN_EXPIRY_READS_PER_MINUTE="36")
@@ -301,7 +312,12 @@ def run(args) -> None:
                 from stand_group import Group
 
                 print("Готовлю четыре учебных аккаунта и локальный диалог с ботом…", flush=True)
-                group = stack.enter_context(Group(view))
+                if family_pg:
+                    from stand_family import FamilyGroup
+
+                    group = stack.enter_context(FamilyGroup(view))
+                else:
+                    group = stack.enter_context(Group(view))
                 startup.stop_startup(server)
                 startup.group = group
                 stack.callback(setattr, startup, "group", None)
@@ -329,6 +345,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--no-browser", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--family-pg-bin", type=Path, help="Four Family buyers, separate temporary PostgreSQL 17")
     mode.add_argument("--group", action="store_true", help="Four local buyer scenarios with an offline bot session")
     mode.add_argument("--recovery-report", type=Path,
                       help="Run a disposable restore drill instead of opening the browser. Write a new JSON file.")

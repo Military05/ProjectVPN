@@ -144,5 +144,13 @@ def detail(cfg, item):
         lines.append("Начало · " + moment(cfg, item["starts_at"]))
     if item["refunded_minor"]:
         lines.append("Возвращено · " + money(item["refunded_minor"], item["currency"]))
-    actions = [("Проверить оплату", f"ui2:check:{n}"), ORDERS, CABINET, HELP, HOME]
+    actions = []
+    if item["state"] in ("pending", "unavailable", "checking"):
+        # The offline transport consumes the payment button. The bot never sees a payment URL.
+        actions.append(("Оплатить · учебно", f"ui2:standpay:{n}"))
+    if item.get("offer_choice"):
+        if not item.get("wait_confirmed"):
+            actions.append(("Подожду место", f"ui2:dc:{n}:wait"))
+        actions.append(("Запросить возврат", f"ui2:dc:{n}:confirm"))
+    actions.extend([("Обновить статус", f"ui2:check:{n}"), ORDERS, CABINET, HELP, HOME])
     return "\n".join(lines), actions

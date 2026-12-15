@@ -104,3 +104,16 @@ footer{padding:28px 0;font-size:13px}
  #reply{font-size:15px;padding:16px}.choices button{font-size:14px}
  .status h2{font-size:24px}.summary{gap:14px}
 }
+
+#family-cover{display:block;width:100%;max-height:215px;object-fit:contain;background:#fff;border-radius:17px 17px 0 0}
+#family-cover:not([hidden])+#reply{border-radius:0 0 17px 4px}
+#family-input{padding:16px 21px 0;display:grid;gap:8px}
+#family-input label{font-size:13px;font-weight:650}
+.compose{display:flex;gap:6px}
+.compose input{width:100%;min-width:0;border:1px solid #ccdcd5;border-radius:10px;padding:10px;font:inherit}
+.compose button{background:#115f54;color:white;padding:10px 12px}
+#photo{justify-self:start}
+.family .dialog{padding:18px}
+.family #keyboard,.family .choices{gap:6px}
+.family .choices button{padding:10px 8px;line-height:1.28}
+[hidden]{display:none!important}

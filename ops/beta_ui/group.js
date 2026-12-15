@@ -96,6 +96,19 @@ function display(data) {
   for (const button of $("buyers").children)
     button.setAttribute("aria-pressed", String(Number(button.dataset.account) === account));
   $("customer").textContent = "Покупатель 0" + (account + 1);
+  if (data.family) {
+    document.title = "Family · Учебная бета VPN";
+    $("workspace").classList.add("family");
+    $("bot-name").textContent = "Family";
+    document.querySelector(".intro h1").textContent = "Family и VPN";
+    document.querySelector(".intro p").textContent =
+      "Выберите покупателя и откройте VPN в меню Family. Все оплаты и сообщения остаются на этом Mac.";
+    const cover = $("family-cover");
+    cover.hidden = !bot.cover;
+    if (bot.cover) cover.src = "/family/" + encodeURIComponent(bot.cover) + ".jpg";
+    $("family-input").hidden = false;
+    if (bot.note) notice(bot.note);
+  }
   $("reply").textContent = bot.text;
   $("keyboard").replaceChildren();
   for (const row of bot.rows) {
@@ -123,6 +136,10 @@ function display(data) {
   $("term").textContent = active ? "Доступ до " + date(until) + (data.trial ? " · " + clockTime(until) + " на этом Mac" : "") :
     pending ? "Заказ №" + last.payment_order_id + " · " + money(last) :
     last ? "Выберите заказ, чтобы узнать подробности." : "Начните с кнопки «Выбрать тариф» в боте.";
+  if (data.unavailable) {
+    $("status").textContent = "VPN временно недоступен";
+    $("term").textContent = "Поддержка и остальные разделы Family работают.";
+  }
   canProbe = data.can_probe && !processing;
   showTrial(data, processing, pending);
   if (data.probe) $("feedback").textContent = probeResult[data.probe] || probeResult.unavailable;
@@ -284,11 +301,23 @@ $("buyers").onclick = event => {
   if (!button || busy) return;
   const selected = Number(button.dataset.account);
   if (account === selected) return;
+  $("message").value = "";
   account = selected;
   trialOrder = payment = refund = null;
   $("feedback").textContent = "Туннель ведёт только на контрольный адрес Mac.";
   submit("read");
 };
+function sendFamilyMessage(photo) {
+  const text = $("message").value.trim();
+  if (busy || (!text && !photo)) return;
+  $("message").value = "";
+  submit("message", {text, photo});
+}
+$("family-input").onsubmit = event => {
+  event.preventDefault();
+  sendFamilyMessage(false);
+};
+$("photo").onclick = () => sendFamilyMessage(true);
 $("restart").onclick = () => submit("start");
 $("probe").onclick = () => submit("probe");
 $("update").onclick = () => submit("read");

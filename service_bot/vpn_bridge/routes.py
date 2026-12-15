@@ -35,6 +35,18 @@ async def read(api, cfg, action, update_id):
         return await checkout.offer(api, int(match[1]))
     if match := re.fullmatch(r"ui2:loc:([1-9][0-9]{0,18}):([1-9][0-9]{0,18})", action):
         return await checkout.offer(api, int(match[1]), int(match[2]))
+    if match := re.fullmatch(r"ui2:dc:([1-9][0-9]{0,18}):(wait|confirm|refund)", action):
+        number, choice = int(match[1]), match[2]
+        if choice == "confirm":
+            return (
+                f"Запросить возврат по заказу №{number}?\nВыдача будет остановлена.",
+                [
+                    ("Да, запросить возврат", f"ui2:dc:{number}:refund"),
+                    ("Вернуться к заказу", f"ui2:check:{number}"),
+                ],
+            )
+        await api.post(f"orders/{number}/delivery", choice=choice)
+        action = f"ui2:check:{number}"
     if match := re.fullmatch(r"ui2:check:([1-9][0-9]{0,18})", action):
         number = int(match[1])
         return views.detail(
@@ -59,8 +71,8 @@ async def resolve(store, cfg, request):
         else:
             async with Client(cfg.vpn, event.uid) as api:
                 content = await read(api, cfg, action, event.update_id)
-    except Rejected:
-        content = "Запись недоступна.", [views.CABINET, views.HELP, views.HOME]
+    except Rejected as exc:
+        content = checkout.rejection(exc.code)
     except (Unavailable, KeyError, TypeError, ValueError, AttributeError):
         content = views.unavailable(action)
     async with store.transaction() as db:

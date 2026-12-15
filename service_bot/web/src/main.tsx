@@ -30,7 +30,7 @@ function Login({ onLogin, expired }: { onLogin: (s: Session) => void; expired: b
       <form onSubmit={submit}>
         <div className="key"><LockKeyhole size={22} /></div>
         <h1>Вход в панель</h1>
-        <p>Платежи, клиенты и новости</p>
+        <p>{window.location.hash === '#soter' ? 'Войдите в Family, чтобы открыть Soter' : 'Платежи, клиенты и новости'}</p>
         <label>Логин<input autoFocus autoComplete="username" name="username" required maxLength={100} spellCheck={false}/></label>
         <label>Пароль
           <span className="password">
@@ -67,6 +67,10 @@ function App() {
   }, [])
   useEffect(() => {
     if (!session) return
+    if (session.vpn && window.location.hash === '#soter') {
+      window.location.replace('/admin-ui/')
+      return
+    }
     const timeout = 30 * 60 * 1000
     let deadline = Date.now() + timeout
     let timer: number
@@ -100,6 +104,7 @@ function App() {
   }, [session])
   if (session === undefined) return <Progress error={error} retry={() => window.location.reload()}/>
   if (!session) return <Login onLogin={setSession} expired={expired}/>
+  if (session.vpn && window.location.hash === '#soter') return <Progress/>
   return <Dashboard session={session} onLogout={() => {setSession(null); setExpired(false)}}/>
 }
 

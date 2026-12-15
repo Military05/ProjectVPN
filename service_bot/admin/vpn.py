@@ -83,38 +83,58 @@ async def links(request):
         }
 
 
+def totals(summary):
+    return [
+        {
+            "currency": currency(t["currency"]),
+            **{
+                k: number(t[k]) for k in ("paid_minor", "refunded_minor", "payments", "refunds")
+            },
+        }
+        for t in summary["totals"]
+    ]
+
+
+async def private_overview(api):
+    """Check grant count and member ordering before assigning anonymous slot numbers."""
+    members = api.endpoint.members
+    report, summary, roster = await asyncio.gather(
+        api.get("family"), api.get("pilot/summary"), api.get("pilot/buyers")
+    )
+    if (
+        report.get("enabled") is not True
+        or summary.get("enabled") is not True
+        or report["profiles"] != len(members)
+        or summary["participants"] != len(members)
+        or len(roster) != len(members)
+        or [row["telegram_id"] for row in roster] != list(map(str, members))
+        or report["online"] is not None
+        and type(report["online"]) is not bool
+    ):
+        raise Unavailable()
+    network = {
+        "mode": "private",
+        "as_of": timestamp(summary["as_of"]),
+        "paused": True,
+        "participants": len(members),
+        "registered": number(summary["registered"]),
+        "profiles": number(report["profiles"]),
+        "online": report["online"],
+        **{
+            k: number(report[k]) if report[k] is not None else None
+            for k in ("sent", "received", "updated")
+        },
+    }
+    return network, summary, roster
+
+
 @router.get("")
 async def overview(request: Request, user: Identity):
     async with backend(request, user) as api:
         members = api.endpoint.members
         if api.endpoint.mode == "private":
-            report, summary, roster = await asyncio.gather(
-                api.get("family"), api.get("pilot/summary"), api.get("pilot/buyers")
-            )
-            if (
-                report.get("enabled") is not True
-                or summary.get("enabled") is not True
-                or report["profiles"] != len(members)
-                or summary["participants"] != len(members)
-                or len(roster) != len(members)
-                or [row["telegram_id"] for row in roster] != list(map(str, members))
-                or report["online"] is not None
-                and type(report["online"]) is not bool
-            ):
-                raise Unavailable()
-            return {
-                "mode": "private",
-                "as_of": timestamp(summary["as_of"]),
-                "paused": True,
-                "participants": len(members),
-                "registered": number(summary["registered"]),
-                "profiles": number(report["profiles"]),
-                "online": report["online"],
-                **{
-                    k: number(report[k]) if report[k] is not None else None
-                    for k in ("sent", "received", "updated")
-                },
-            }
+            network, _, _ = await private_overview(api)
+            return network
         summary, roster, queue, capacity, notifications = await asyncio.gather(
             api.get("pilot/summary"),
             api.get("pilot/buyers"),
@@ -141,20 +161,11 @@ async def overview(request: Request, user: Identity):
                 order["waiting"] = order["id"] in active
                 orders.append(order)
             buyers.append({"id": members.index(uid) + 1, "orders": orders})
-        totals = [
-            {
-                "currency": currency(t["currency"]),
-                **{
-                    k: number(t[k]) for k in ("paid_minor", "refunded_minor", "payments", "refunds")
-                },
-            }
-            for t in summary["totals"]
-        ]
         return {
             "mode": api.endpoint.mode,
             "as_of": timestamp(summary["as_of"]),
             "buyers": sorted(buyers, key=lambda x: x["id"]),
-            "totals": totals,
+            "totals": totals(summary),
             **{
                 k: number(summary[k])
                 for k in (

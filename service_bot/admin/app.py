@@ -12,7 +12,7 @@ from psycopg import Error as PostgresError
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from . import auth, billing, cycles, finance, news, reports, shifts, tariffs, vpn
+from . import auth, billing, cycles, finance, news, reports, shifts, soter, tariffs, vpn
 from .accounts import HASHER
 from .settings import ROOT, Settings
 
@@ -152,6 +152,7 @@ def create_app(settings: Settings | None = None):
     app.include_router(news.router)
     app.include_router(tariffs.router)
     app.include_router(vpn.router)
+    app.include_router(soter.router)
     dist = ROOT / "web" / "dist"
     app.mount(
         "/assets",

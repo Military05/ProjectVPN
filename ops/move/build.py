@@ -207,6 +207,11 @@ def family_files(tree, family_wheels):
     result["family/app/vpn_bridge/connection_guide.json"] = tree[
         "src/shop_bot/apps/bot/connection_guide.json"
     ]
+    # The protected Family entry point uses the very same ProjectVPN admin shell.
+    for rel in ("index.html", "assets/app.js", "assets/family.js", "assets/styles.css"):
+        result["family/app/admin/soter_ui/" + rel] = tree[
+            "src/shop_bot/apps/api/static/admin/" + rel
+        ]
     web = ROOT / "service_bot/web/dist"
     for file in web.rglob("*"):
         rel = file.relative_to(web).as_posix()

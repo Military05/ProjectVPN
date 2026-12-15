@@ -74,7 +74,10 @@ function FamilyAccess({data,openMenu,refresh}:{data:Network}&Omit<Props,'revisio
     </section>
     <div className="vpn-grid">
       <section className="register">
-        <h2>Нидерланды</h2>
+        <div className="vpn-head">
+          <h2>Нидерланды</h2>
+          <a className="vpn-soter" href="/admin-ui/">Открыть Soter <ChevronRight size={16}/></a>
+        </div>
         <div className={data.online ? 'vpn-state' : 'vpn-state vpn-warning'} role="status">
           {data.online ? <Check size={16}/> : <Clock size={16}/>}{status}
         </div>

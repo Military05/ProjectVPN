@@ -1527,3 +1527,28 @@ code {
     width: 100%;
   }
 }
+
+/* Keep the original Soter navigation reachable on shorter laptop displays. */
+[data-family-session] .sidebar { overflow-y: auto; height: 100dvh; }
+[data-family-session] .sidebar-card { padding: var(--space-2) 0 0; border: 0; background: none; }
+[data-family-session] .brand-mark { flex-shrink: 0; }
+[data-family-session] .page-header { margin-bottom: 0; }
+[data-family-session] .stat-value { font-size: clamp(1.3rem, 2.1vw, 2rem); line-height: 1.15; }
+[data-family-session] .stack-lg > * { min-width: 0; }
+[data-family-session] .card-body > p { margin: 0; line-height: 1.55; }
+[data-family-session] details summary { cursor: pointer; font-weight: 700; }
+[data-family-session] details[open] summary { margin-bottom: var(--space-4); }
+[data-family-session] #login-view { margin: var(--space-8); }
+[data-family-session] .kpi-row { flex-wrap: wrap; gap: var(--space-2); }
+@media (max-height: 920px) {
+  [data-family-session] .sidebar-nav { gap: 2px; }
+  [data-family-session] .nav-item { min-height: 40px; padding-block: 6px; }
+}
+@media (max-width: 640px) {
+  [data-family-session] .topbar { gap: var(--space-2); align-items: center; padding: 10px 12px; }
+  [data-family-session] .topbar h1 { font-size: 1.15rem; overflow-wrap: anywhere; }
+  [data-family-session] .topbar > div { min-width: 0; }
+  [data-family-session] .topbar-actions { flex-shrink: 0; gap: 3px; }
+  [data-family-session] .topbar-actions .btn { padding: 0 10px; min-height: 34px; font-size: 0.875rem; }
+  [data-family-session] .page-header-actions:empty { display: none; }
+}

@@ -144,6 +144,14 @@ def inspect_bundle(data, role, revision, digest):
                 "templates/family-vpn-api.socket",
                 "templates/family-vpn-api.service",
             }
+            if "family/app/admin/soter.py" in names:
+                for part in ("index.html", "assets/app.js", "assets/family.js", "assets/styles.css"):
+                    ui = "family/app/admin/soter_ui/" + part
+                    original = "src/shop_bot/apps/api/static/admin/" + part
+                    require(
+                        ui in names and original in names and archive.read(ui) == archive.read(original),
+                        "Soter and ProjectVPN UI mismatch",
+                    )
             if "family/app/vpn_bridge/devices.py" in names:
                 require("family/app/vpn_bridge/connection_guide.json" in names, "missing VPN guide")
             for file in ("main.py", "deploy/yandex/check_telegram.py"):

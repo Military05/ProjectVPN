@@ -1,3 +1,6 @@
+.vpn-soter { display:inline-flex; align-items:center; gap:4px; padding:9px 12px; border-radius:10px; text-decoration:none; font-weight:700; font-size:14px; color:white; background:#5944cf }
+.vpn-soter:hover,.vpn-soter:focus-visible { background:#4330ac }
+.vpn-panel .register .vpn-head { flex-wrap:wrap }
 .vpn-panel .register { padding:22px; min-width:0 }
 .vpn-beta,.vpn-state { display:inline-flex; align-items:center; gap:6px; border-radius:20px; padding:5px 10px; font-size:12px; font-weight:750; background:#eeebff; color:#5944cf }
 .vpn-panel small { display:block; font-size:12px; color:var(--dim); font-weight:550; margin-top:3px }

@@ -82,6 +82,7 @@ ADMIN = {
     "reports",
     "settings",
     "shifts",
+    "soter",
     "tariffs",
     "vpn",
 }
@@ -156,6 +157,12 @@ def selected(root):
     for file in sorted((app / "admin").glob("*.py")):
         if file.stem in ADMIN:
             yield file
+    ui = app / "admin/soter_ui"
+    if (app / "admin/soter.py").exists() or ui.exists():
+        check((app / "admin/soter.py").is_file())
+        for part in ("index.html", "assets/app.js", "assets/family.js", "assets/styles.css"):
+            check((ui / part).is_file())
+            yield ui / part
     # The former Family release has no bridge. Never accept a partially installed new one.
     if (app / "migrations/029_vpn_intents.sql").is_file() or (app / "vpn_bridge").exists():
         check((app / "admin/vpn.py").is_file())

@@ -13,6 +13,7 @@
     }
   }
 
+  const familySession = document.documentElement.hasAttribute("data-family-session");
   const STORAGE_KEY = "shopbot-admin-token";
   const SERVER_PAGE_SIZE = 50;
   const SERVER_PAGINATED_DATASETS = new Set([
@@ -62,7 +63,7 @@
   ];
 
   const state = {
-    token: sessionStorage.getItem(STORAGE_KEY) || "",
+    token: familySession ? "" : sessionStorage.getItem(STORAGE_KEY) || "",
     route: "dashboard",
     loading: false,
     data: {},
@@ -94,6 +95,20 @@
   document.addEventListener("DOMContentLoaded", init);
 
   function init() {
+    if (familySession) {
+      // Only the session adapter handles events in private mode. No token or mutation handlers.
+      import("/admin-ui/assets/family.js").then(({ start }) => start({
+        $, state, renderNav, getRouteFromHash, openMobileMenu, closeMobileMenu,
+        showApp, renderSkeletonPage, renderTable, pageHeader, statCard, kpiRow, titleCell,
+        alertBox, emptyState, renderPilotSummary, formatTermDate, formatMoney, escapeHtml,
+        routeInfo: () => NAV_ITEMS.find(item => item.key === state.route) || NAV_ITEMS[0],
+      })).catch(() => {
+        $("#app-shell").classList.add("is-hidden");
+        $("#login-view").classList.remove("is-hidden");
+        $("#login-view").textContent = "Не удалось открыть Soter. Обновите страницу для повторного входа.";
+      });
+      return;
+    }
     renderNav();
     bindGlobalEvents();
     window.setInterval(checkDutyAlerts, 60000);
@@ -2501,7 +2516,7 @@
     return `
       <header class="page-header">
         <div>
-          <p class="eyebrow">VLESS ShopBot</p>
+          <p class="eyebrow">${familySession ? "Soter · ProjectVPN" : "VLESS ShopBot"}</p>
           <h2 class="page-title">${escapeHtml(title)}</h2>
           <p class="muted">${escapeHtml(description)}</p>
         </div>
@@ -2568,7 +2583,7 @@
   function badge(value, tone = null) {
     const normalized = String(value ?? "unknown").toLowerCase();
     const badgeTone = tone || statusTone(normalized);
-    return `<span class="badge badge-${badgeTone}">${escapeHtml(humanStatus(normalized))}</span>`;
+    return `<span class="badge badge-${badgeTone}">${escapeHtml(humanStatus(familySession ? String(value ?? "—") : normalized))}</span>`;
   }
 
   function alertBox(type, title, message) {

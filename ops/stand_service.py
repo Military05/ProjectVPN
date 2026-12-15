@@ -55,6 +55,17 @@ def simulated_client(**options):
     return httpx.AsyncClient(transport=httpx.MockTransport(mock_transport), trust_env=False, **options)
 
 
+async def local_delivery(_token, chat_id, message, *, allowed=None):
+    """Only count local test deliveries. Do not retain message text, addresses or keys."""
+    from shop_bot.domain.services.notifications import DeliveryResult
+
+    if not allowed or chat_id not in allowed or "vless://" in message.body:
+        raise RuntimeError("stand_destination_rejected")
+    with (Path.cwd() / "delivery-sink").open("a") as out:
+        out.write("1\n")
+    return DeliveryResult("sent", "accepted")
+
+
 if __name__ == "__main__":
     settings = get_settings()
     folder = Path.cwd()
@@ -63,7 +74,10 @@ if __name__ == "__main__":
         settings.app_env == "staging" and settings.host == "127.0.0.1" and settings.closed_beta_enabled
         and settings.yookassa_shop_id == "stand" and settings.payment_default_provider == "yookassa"
         and settings.service_mode in ("worker", "api", "node_agent") and settings.bot_token.startswith("123456:")
-        and not settings.customer_messages_enabled and not settings.capacity_notifications_enabled
+        and not settings.capacity_notifications_enabled
+        and (not settings.customer_messages_enabled or (
+            (folder / "delivery-sink").is_file() and not (folder / "delivery-sink").is_symlink()
+        ))
         and settings.yookassa_webhook_allowed_networks == ["127.0.0.1/32"]
         and all(urlsplit(str(url)).hostname == "127.0.0.1" for url in local_urls)
         and folder.name.startswith("projectvpn-stand-") and folder.stat().st_uid == os.getuid()
@@ -71,6 +85,10 @@ if __name__ == "__main__":
         and not (folder / ".env").exists()
     ):
         raise SystemExit("Use the disposable stand launcher only")
+    if settings.customer_messages_enabled:
+        from shop_bot.apps.worker import notify
+
+        notify.deliver_telegram = local_delivery
     yookassa.httpx = SimpleNamespace(AsyncClient=simulated_client, HTTPError=httpx.HTTPError,
                                      HTTPStatusError=httpx.HTTPStatusError)
     main()

@@ -33,6 +33,8 @@ XRAY = "xray-darwin-amd64"
 SANDBOX = ["/usr/bin/sandbox-exec", "-p",
            '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))']
 
+SERVICE = [*SANDBOX, sys.executable, Path(__file__).with_name("stand_service.py").resolve()]
+
 
 class Echo(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -148,7 +150,11 @@ async def inbound(settings: Settings, port: int, control: str) -> None:
                            expires_at=datetime.now(UTC) + timedelta(days=1))
 
 
-def provision_panel(lab: Lab, assets: Path, stack: contextlib.ExitStack) -> Tunnel:
+def provision_panel(
+    lab: Lab, assets: Path, stack: contextlib.ExitStack, *, services: contextlib.ExitStack | None = None,
+) -> Tunnel:
+    # During a restore drill the panel stays up while both the writers and storage are replaced.
+    services = services if services is not None else stack
     directory = lab.folder
     (directory / XRAY).symlink_to(assets / XRAY)
     user, password, control = "local" + secrets.token_hex(4), secrets.token_hex(24), str(uuid4())
@@ -200,11 +206,10 @@ def provision_panel(lab: Lab, assets: Path, stack: contextlib.ExitStack) -> Tunn
         INSERT INTO node_credentials(node_id,key_id,shared_secret) VALUES(1,'local','{lab.env["NODE_AGENT_SHARED_SECRET"]}');
         UPDATE server_endpoints SET node_id=1, local_inbound_id='1',security='none', flow=NULL, port={vpn};
     """)
-    command = [*SANDBOX, sys.executable, Path(__file__).with_name("stand_service.py").resolve()]
-    node = stack.enter_context(lab.service("node_agent", command=command, PORT=agent))
+    node = services.enter_context(lab.service("node_agent", command=SERVICE, PORT=agent))
     wait_for(node, lambda: lab.http.get(f"http://{LOCAL}:{agent}/agent/health").status_code == 401, "agent")
-    stack.enter_context(lab.service("api", command=command))
-    worker = stack.enter_context(lab.service("worker", command=command))
+    services.enter_context(lab.service("api", command=SERVICE))
+    worker = services.enter_context(lab.service("worker", command=SERVICE))
     browser = Tunnel(lab, target, vpn, control)
     wait_for(worker, lambda: browser.terms()["server_id"], "capacity")
     require(browser._probe(control), "stand_probe_failed")
@@ -217,7 +222,13 @@ def run(args) -> None:
     for name in (XRAY, "panel2", "panel-v2/web/service/config.json"):
         require((assets / name).is_file(), "missing_stand_binaries")
     with tempfile.TemporaryDirectory(prefix="projectvpn-stand-", dir="/tmp") as work:
-        lab = Lab(Path(work).resolve(), args.pg_bin, args.redis_server, [BROWSER_ID])
+        users = [BROWSER_ID, BROWSER_ID + 1] if args.recovery_report else [BROWSER_ID]
+        lab = Lab(Path(work).resolve(), args.pg_bin, args.redis_server, users)
+        if args.recovery_report:
+            from stand_restore import rehearse
+
+            rehearse(lab, assets, provision_panel, SERVICE, args.recovery_report)
+            return
         print("Запускаю тестовую панель, агент и Xray. Деньги не списываются.", flush=True)
         with lab.storage(), contextlib.ExitStack() as stack:
             (lab.folder / "shop").mkdir()
@@ -247,6 +258,8 @@ if __name__ == "__main__":
     for flag in ("pg-bin", "redis-server", "assets"):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--recovery-report", type=Path,
+                        help="Run a disposable restore drill instead of opening the browser. Write a new JSON file.")
 
     def interrupt(*_):
         raise KeyboardInterrupt

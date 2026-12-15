@@ -115,6 +115,10 @@ class ProvisionVpn:
             now = self.clock()
             period = await uow.subscriptions.get_current_period_entity(subscription_id, now)
             pending = await pending_access(uow, subscription_id, lock=True)
+            if pending and await uow.capacity.old_profile_live(subscription_id):
+                for item in pending:
+                    await uow.capacity.amend(item["payment_order_id"], now=now, last_attempt_at=now)
+                return {"status": "waiting_for_node_capacity", "subscription_id": subscription_id}
             if period is None and not pending:
                 return {"status": "no_current_access", "subscription_id": subscription_id}
             assert subscription is not None

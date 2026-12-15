@@ -4,6 +4,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import UUID
+
+from shop_bot.application.use_cases.plan_switch import bind_transition
 
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.application.delivery import recover_batch
@@ -67,24 +70,32 @@ class Capacity:
             active = await uow.subscriptions.get_active_entity_for_user(owner["user_id"]) if owner else None
             profile = await uow.vpn.get_active_entity_for_subscription(active.id) if active and active.id else None
             location = await uow.capacity.location(profile.server_endpoint_id) if profile else None
-            rows = await uow.capacity.inventory(self.clock())
             options = {}
             now = self.clock()
-            for row in rows:
+            if not self.policy.enabled:
+                return {"enabled": False, "locations": [], "current_server_id": location, "requested_server_id": server_id}
+            for row in await uow.capacity.inventory(now):
                 place = row["server_id"]
                 _, state = self.policy.evaluate(row, now)
                 renewal = bool(profile and location == place and active and active.tariff_id == tariff_id)
-                if state != "open" and not renewal:
+                same = bool(profile and location == place)
+                change = bool(active and (active.tariff_id != tariff_id or (profile and not same)))
+                if state != "open" and not same:
                     continue
-                if not renewal and await uow.capacity.earlier_waiter(order_id=0, server_id=place, now=now):
+                if not same and await uow.capacity.earlier_waiter(order_id=0, server_id=place, now=now):
                     continue
-                options[place] = {"server_id": place, "name": row["server_name"], "renewal": renewal}
+                options[place] = {"server_id": place, "name": row["server_name"],
+                                  "renewal": renewal, "transition": change}
             return {"enabled": self.policy.enabled, "locations": list(options.values()),
                     "current_server_id": location, "requested_server_id": server_id}
 
-    async def checkout(self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None) -> None:
+    async def checkout(
+        self, uow: UnitOfWork, order: PaymentOrder, *, server_id: int | None, transition_id: UUID | None = None,
+    ) -> None:
         assert order.id is not None
         active = await uow.subscriptions.get_active_entity_for_user(order.user_id, for_update=True)
+        if transition_id:
+            return await bind_transition(self, uow, order, active, transition_id=transition_id, server_id=server_id)
         profile = await uow.vpn.get_active_entity_for_subscription(active.id) if active and active.id else None
         current = await uow.capacity.location(profile.server_endpoint_id) if profile else None
         kind = "first"

@@ -207,3 +207,91 @@ async def test_legacy_loss_cannot_be_credited_twice_or_past_first_activation(sto
     with pytest.raises(ConflictError):
         await service.compensate(**{**loss, "incident_id": uuid4(), "lost_from": loss["lost_until"], "lost_until": store.clock()})
     assert await store.scalar("SELECT expires_at-starts_at = interval '30 days 2 hours' FROM subscription_periods")
+
+
+async def _purchase_transition(store):
+    async with store.uow() as uow:
+        await uow.servers.create_server_endpoint(server_id=1, protocol="vless", port=443)
+        await uow.admin.create_tariff("Next plan", 2000, "RUB", 30, None)
+    old = await store.event(await store.buy())
+    task = await store.apps.provision_vpn.execute(subscription_id=old["subscription_id"])
+    await store.apps.dispatch_panel_provision_task.execute(panel_task_id=task["panel_task_id"])
+    store.clock.advance(days=10)
+    switch = store.apps.plan_switch
+    quote = await switch.quote(telegram_id=101, tariff_id=2, server_id=1)
+    assert quote["remaining_seconds"] == 20 * 86400 and quote["reuse"]
+    checkout = await store.buy(tariff_id=2, server_id=1, transition_id=quote["transition_id"])
+    await store.event(checkout)
+    assert await store.scalar("SELECT tariff_id FROM subscriptions WHERE status='active'") == 1
+    assert await store.scalar("SELECT count(*) FROM subscription_periods") == 1
+    return checkout
+
+
+async def test_switch_keeps_twenty_days_then_gives_thirty_and_reuses_one_profile_once(store):
+    checkout = await _purchase_transition(store)
+    switch = store.apps.plan_switch
+    store.clock.advance(days=20)
+    assert (await store.apps.reconcile_subscriptions.execute())["expired_subscriptions"] == 0
+    results = await asyncio.gather(*(switch.reconcile(checkout["payment_order_id"], 1) for _ in range(2)))
+    assert sorted(results) == ["applied", "stale"]
+    assert await store.scalar("SELECT count(*) FROM subscriptions WHERE status='active'") == 1
+    assert await store.scalar("SELECT tariff_id FROM subscriptions WHERE status='active'") == 2
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations") == 1
+    assert await store.scalar("SELECT subscription_id FROM vpn_configurations") == 2
+    assert await store.scalar("SELECT max(expires_at)-min(starts_at)=interval '60 days' FROM subscription_periods")
+
+
+async def test_renewal_invalidates_old_transition_and_refund_preserves_current_access(store):
+    checkout = await _purchase_transition(store)
+    switch = store.apps.plan_switch
+    oid = checkout["payment_order_id"]
+    await store.event(await store.buy())
+    assert await switch.reconcile(oid, 1) == "review"
+    assert await switch.reconcile(oid, 1, telegram_id=101, action="agree") == "stale"
+    assert await switch.reconcile(oid, 2, telegram_id=101, action="agree") == "scheduled"
+    assert await store.scalar("SELECT switch_at=(SELECT max(expires_at) FROM subscription_periods) FROM tariff_transitions")
+    assert await switch.reconcile(oid, 3, telegram_id=101, action="refund") == "refund_requested"
+    await store.event(checkout, refund=True)
+    store.clock.advance(days=20)
+    assert await switch.reconcile(oid, 3) == "stale"
+    assert await store.scalar("SELECT status FROM tariff_transitions") == "cancelled"
+    assert await store.scalar("SELECT count(*) FROM subscription_periods WHERE is_paid") == 2
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1
+
+
+async def test_location_switch_rejects_repriced_invoice_and_waits_for_confirmed_revoke(store):
+    from dataclasses import replace
+
+    capacity = store.apps.capacity
+    capacity.policy = replace(capacity.policy, direct_quota=2)
+    async with store.uow() as uow:
+        await uow.servers.create_server("Berlin", "other.invalid")
+        for sid in (1, 2):
+            await uow.servers.create_server_endpoint(server_id=sid, protocol="vless", port=443)
+        await uow.admin.create_tariff("New tariff", 1000, "RUB", 30, None)
+    old = await store.event(await store.buy(server_id=1))
+    task = await store.apps.provision_vpn.execute(subscription_id=old["subscription_id"])
+    dispatch = store.apps.dispatch_panel_provision_task
+    await dispatch.execute(panel_task_id=task["panel_task_id"])
+    switch = store.apps.plan_switch
+    stale = await switch.quote(telegram_id=101, tariff_id=2, server_id=2)
+    await store.scalar("UPDATE tariff_specs SET price_minor=2500 WHERE tariff_id=2 RETURNING tariff_id")
+    with pytest.raises(ConflictError):
+        await store.buy(tariff_id=2, server_id=2, transition_id=stale["transition_id"])
+    assert store.adapter.create_payment.await_count == 1
+    quote = await switch.quote(telegram_id=101, tariff_id=2, server_id=2)
+    assert quote["amount_minor"] == 2500 and not quote["reuse"]
+    checkout = await store.buy(tariff_id=2, server_id=2, transition_id=quote["transition_id"])
+    await store.event(checkout)
+    status = await store.apps.check_order.execute(telegram_id=101, order_id=checkout["payment_order_id"], request_id="fixture")
+    assert status["issuance"] == "scheduled" and status["plan_revision"] == 1
+    store.clock.advance(days=30)
+    assert (await switch.run_due()) == {"applied": 1}
+    assert (await store.apps.provision_vpn.execute(subscription_id=2))["status"] == "waiting_for_node_capacity"
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations") == 1
+    revoke = await store.apps.revoke_vpn.execute(vpn_configuration_id=task["vpn_configuration_id"])
+    await store.apps.dispatch_panel_revoke_task.execute(panel_revoke_task_id=revoke["panel_task_id"])
+    replacement = await store.apps.provision_vpn.execute(subscription_id=2)
+    await dispatch.execute(panel_task_id=replacement["panel_task_id"])
+    assert await store.scalar("SELECT count(*) FROM vpn_configurations WHERE status='active'") == 1
+    assert await store.scalar("SELECT server_endpoint_id FROM vpn_configurations WHERE status='active'") == 2

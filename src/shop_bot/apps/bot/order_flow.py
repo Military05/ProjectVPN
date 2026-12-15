@@ -23,6 +23,7 @@ class OrderBackend(Protocol):
         username: str | None,
         name_or_nick: str | None,
         server_id: int | None = None,
+        transition_id: str | None = None,
     ) -> BotCreateOrderResponse: ...
 
 
@@ -48,6 +49,7 @@ class OrderFlow:
         username: str | None,
         name_or_nick: str,
         server_id: int | None = None,
+        transition_id: str | None = None,
     ) -> OrderFlowResult:
         tariffs = await self._backend.list_tariffs()
         tariff = next(
@@ -65,9 +67,11 @@ class OrderFlow:
             telegram_id=telegram_id,
             tariff_id=tariff_id,
             provider=self._provider,
-            idempotency_key=f"tg-ui2:{telegram_id}:{tariff_id}:{intent_id}",
+            idempotency_key=(f"tg-switch:{transition_id}" if transition_id
+                             else f"tg-ui2:{telegram_id}:{tariff_id}:{intent_id}"),
             username=username,
             name_or_nick=name_or_nick,
             **({"server_id": server_id} if server_id else {}),
+            **({"transition_id": transition_id} if transition_id else {}),
         )
         return OrderFlowResult(tariff=tariff, order=order)

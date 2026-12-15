@@ -61,6 +61,8 @@ class CheckOrder:
             state = "paid"
             if row["is_paid"] is False:
                 state = "disputed"
+            elif row.get("plan_status") in ("scheduled", "review"):
+                issuance = "plan_review" if row["plan_status"] == "review" else "scheduled"
             elif row.get("delivery") in ("paid_waiting", "refund_requested"):
                 issuance = row["delivery"]
             elif row["starts_at"] and row["starts_at"] > now:
@@ -82,7 +84,12 @@ class CheckOrder:
         return {
             "payment_order_id": row["payment_order_id"], "created_at": row["created_at"],
             "amount_minor": row["amount_minor"], "currency": row["currency"], "refunded_minor": refund,
-            "state": state, "issuance": issuance, "starts_at": row["starts_at"],
+            "state": state, "issuance": issuance, "starts_at": row["starts_at"] or row.get("switch_at"),
+            "plan_revision": row.get("plan_revision") if row.get("plan_status") in ("scheduled", "review") else None,
+            "plan_name": (row.get("plan_snapshot") or {}).get("new_name"),
+            "plan_reuse": (row.get("proposal") or row.get("agreement") or {}).get("reuse"),
+            "proposed_at": (row.get("proposal") or {}).get("end"),
+            "can_confirm_plan": bool(row.get("proposal") and not row["proposal"].get("blocked")),
             "last_checked_at": row["last_checked_at"], "requested_at": row["requested_at"],
             "support_username": self.support_username,
             "waiting_since": row.get("waiting_since") if row.get("delivery") in ("paid_waiting", "issuing") else None,

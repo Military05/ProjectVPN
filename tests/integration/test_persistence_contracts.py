@@ -35,6 +35,7 @@ EXPECTED_TABLES = {
     "capacity_sales",
     "capacity_notices",
     "capacity_compensations",
+    "tariff_transitions",
     "payment_reports",
     "payment_case_actions",
     "payment_duty_alerts",

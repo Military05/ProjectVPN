@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Path, Query
 
 from shop_bot.apps.api.deps import get_container
@@ -13,7 +15,7 @@ from shop_bot.schemas.bot import (
     BotCreateOrderRequest,
     BotCreateOrderResponse,
     BotRegisterRequest,
-    BotUserResponse,
+    BotUserResponse, BotTransitionQuote, BotTransitionDecision,
 )
 
 router = APIRouter(prefix="/bot", tags=["bot-command"], dependencies=[Depends(require_internal_api_key)])
@@ -59,6 +61,29 @@ async def choose_delivery(
     return await container.applications.capacity_control.choose(order_id=payment_order_id, **payload.model_dump())
 
 
+@router.post("/transitions")
+async def quote_transition(
+    payload: BotTransitionQuote, container: ServiceContainer = Depends(get_container),
+) -> dict:
+    return await container.applications.plan_switch.quote(**payload.model_dump())
+
+
+@router.get("/transitions/{transition_id}")
+async def transition_detail(
+    transition_id: UUID, telegram_id: int = Query(gt=0, lt=2**63), container: ServiceContainer = Depends(get_container),
+) -> dict:
+    return await container.applications.plan_switch.detail(telegram_id=telegram_id, transition_id=transition_id)
+
+
+@router.post("/orders/{payment_order_id}/transition")
+async def decide_transition(
+    payload: BotTransitionDecision, payment_order_id: int = Path(gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, str]:
+    result = await container.applications.plan_switch.reconcile(payment_order_id, **payload.model_dump())
+    return {"status": result}
+
+
 @router.post("/orders", response_model=BotCreateOrderResponse)
 async def create_order_endpoint(
     payload: BotCreateOrderRequest,
@@ -70,6 +95,7 @@ async def create_order_endpoint(
         tariff_id=payload.tariff_id,
         provider=payload.provider,
         server_id=payload.server_id,
+        transition_id=payload.transition_id,
         idempotency_key=payload.idempotency_key,
         username=payload.username,
         name_or_nick=payload.name_or_nick,

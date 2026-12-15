@@ -367,8 +367,11 @@ class ProcessPayment:
             await uow.payments.save_order_entity(order)
             if refunded >= order.amount.minor:
                 if "capacity" in order.metadata:
-                    await uow.capacity.release(int(order.id), now=now)
-                    await uow.capacity.amend(int(order.id), now=now, status="cancelled")
+                    if order.metadata["capacity"].get("transition_id"):
+                        await cancel_delivery(uow, order, now)
+                    else:
+                        await uow.capacity.release(int(order.id), now=now)
+                        await uow.capacity.amend(int(order.id), now=now, status="cancelled")
                 event.mark_processed(now)
                 await uow.payments.save_event_entity(event)
                 return {"status": "processed", "subscription_id": None}
@@ -432,8 +435,11 @@ class ProcessPayment:
         if order.apply_external_status(status, now):
             await uow.payments.save_order_entity(order)
             if "capacity" in order.metadata:
-                await uow.capacity.release(int(order.id), now=now)
-                await uow.capacity.amend(int(order.id), now=now, status="cancelled")
+                if order.metadata["capacity"].get("transition_id"):
+                    await cancel_delivery(uow, order, now)
+                else:
+                    await uow.capacity.release(int(order.id), now=now)
+                    await uow.capacity.amend(int(order.id), now=now, status="cancelled")
             await uow.finance.resolve(f"check:{order.id}", now=now, reason="final_status_verified")
         await uow.audit.append(
             event_name=AuditEventName(f"payment_{status}"),

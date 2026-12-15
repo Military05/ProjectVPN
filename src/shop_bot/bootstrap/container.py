@@ -26,6 +26,7 @@ from shop_bot.application.use_cases import (
 )
 from shop_bot.application.use_cases.capacity import Capacity
 from shop_bot.application.use_cases.capacity_control import CapacityControl
+from shop_bot.application.use_cases.plan_switch import PlanSwitch
 from shop_bot.domain.services.capacity import CapacityPolicy
 from shop_bot.application.use_cases.check_order import CheckOrder
 from shop_bot.application.use_cases.finance_review import FinanceReview
@@ -50,6 +51,7 @@ class ApplicationServices:
     node_admin: NodeAdministration
     capacity: Capacity
     capacity_control: CapacityControl
+    plan_switch: PlanSwitch
     create_payment: CreatePayment
     ingest_webhook: IngestWebhook
     process_payment: ProcessPayment
@@ -188,6 +190,7 @@ def _build_application_services(
         ),
         capacity=capacity,
         capacity_control=CapacityControl(capacity, expiry_policy, settings.capacity_notifications_enabled),
+        plan_switch=PlanSwitch(capacity, expiry_policy, settings.capacity_notifications_enabled),
         create_payment=create_payment,
         refund_requests=RefundRequests(
             uow_factory=uow_factory, payment_registry=payment_registry, job_queue=job_queue, clock=utcnow,

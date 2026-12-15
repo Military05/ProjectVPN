@@ -48,7 +48,24 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
     lines = [f"<b>Оплата заказа №{order.payment_order_id}</b> · {_amount(order)}", "", STATES[order.state]]
     rows = []
     if order.state == "paid":
-        if order.issuance == "scheduled" and order.starts_at:
+        if order.plan_revision and order.issuance in {"scheduled", "plan_review"}:
+            lines.append(f"Переход на тариф «{escape(order.plan_name or '')}».")
+            callback = f"ui2:pc:{order.payment_order_id}:{order.plan_revision}"
+            if order.issuance == "scheduled" and order.starts_at:
+                lines.append(f"Согласованная дата перехода — {_time(order.starts_at)}.")
+            elif order.can_confirm_plan:
+                lines.append("Срок или условия выдачи изменились. Переход приостановлен.")
+                if order.proposed_at and order.proposed_at > datetime.now(UTC):
+                    lines.append(f"Новая дата — {_time(order.proposed_at)}.")
+                else:
+                    lines.append("Переход начнётся после подтверждения.")
+                rows.append([_callback_button("Подтвердить новые условия", callback + ":agree")])
+            else:
+                lines.append("Переход приостановлен до уточнения условий. Сотрудник получил уведомление.")
+            if order.issuance == "scheduled" or order.can_confirm_plan:
+                lines.append("Профиль сохранится." if order.plan_reuse else "Понадобится новый профиль.")
+            rows.append([_callback_button("Отменить с возвратом", callback + ":ask")])
+        elif order.issuance == "scheduled" and order.starts_at:
             lines.append(f"Период начнётся {_time(order.starts_at)}.")
         elif order.issuance == "paid_waiting":
             lines.append("Платёж получен. Ждём свободное место. Срок начнётся, когда профиль будет готов.")

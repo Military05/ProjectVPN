@@ -105,6 +105,8 @@ class ReconcileSubscriptions:
             # after locking, since the anomaly candidate may already be stale.
             if await uow.subscriptions.has_funded_period_after(subscription_id, now) or await pending_access(uow, subscription_id):
                 return False
+            if getattr(uow, "capacity", None) and await uow.capacity.switching(subscription_id, now):
+                return False
             subscription.expire(now)
             await uow.subscriptions.save_entity(subscription)
             await uow.audit.append(

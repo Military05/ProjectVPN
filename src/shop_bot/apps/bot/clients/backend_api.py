@@ -68,6 +68,25 @@ class BackendApiClient:
         )
         response.raise_for_status()
 
+    async def transition_quote(self, telegram_id: int, tariff_id: int, server_id: int) -> dict:
+        response = await self._client.post(
+            "/bot/transitions", json={"telegram_id": telegram_id, "tariff_id": tariff_id, "server_id": server_id},
+        )
+        response.raise_for_status()
+        return response.json()
+
+    async def transition_detail(self, telegram_id: int, transition_id: str) -> dict:
+        response = await self._client.get(f"/bot/transitions/{transition_id}", params={"telegram_id": telegram_id})
+        response.raise_for_status()
+        return response.json()
+
+    async def transition_decision(self, telegram_id: int, order_id: int, revision: int, action: str) -> str:
+        response = await self._client.post(
+            f"/bot/orders/{order_id}/transition", json={"telegram_id": telegram_id, "revision": revision, "action": action},
+        )
+        response.raise_for_status()
+        return response.json()["status"]
+
     async def create_order(
         self,
         *,
@@ -78,6 +97,7 @@ class BackendApiClient:
         username: str | None,
         name_or_nick: str | None,
         server_id: int | None = None,
+        transition_id: str | None = None,
     ) -> BotCreateOrderResponse:
         response = await self._client.post(
             "/bot/orders",
@@ -85,6 +105,7 @@ class BackendApiClient:
                 "telegram_id": telegram_id,
                 "tariff_id": tariff_id,
                 **({"server_id": server_id} if server_id else {}),
+                **({"transition_id": transition_id} if transition_id else {}),
                 "provider": provider,
                 "idempotency_key": idempotency_key,
                 "username": username,

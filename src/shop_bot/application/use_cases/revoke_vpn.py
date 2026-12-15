@@ -105,7 +105,9 @@ class RevokeVpn:
                     return {"status": "missing_subscription", "vpn_configuration_id": vpn_configuration_id}
                 current_period = await uow.subscriptions.get_current_period_entity(subscription_id, now)
                 issuing = config_row.get("status") == "provisioning" and await pending_access(uow, subscription_id)
-                if str(subscription.status) == "active" and (current_period is not None or issuing):
+                switching = (not current_period and getattr(uow, "capacity", None)
+                             and await uow.capacity.switching(subscription_id, now))
+                if str(subscription.status) == "active" and (current_period is not None or issuing or switching):
                     return {
                         "status": "skipped_current_access",
                         "vpn_configuration_id": vpn_configuration_id,

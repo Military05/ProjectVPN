@@ -44,6 +44,7 @@ class CreatePayment:
         username: str | None = None,
         name_or_nick: str | None = None,
         server_id: int | None = None,
+        transition_id: UUID | None = None,
     ) -> dict[str, Any]:
         provider_name = provider or self.default_provider
         prepared = await self._prepare_order(
@@ -53,7 +54,7 @@ class CreatePayment:
             idempotency_key=idempotency_key or uuid4().hex,
             username=username,
             name_or_nick=name_or_nick,
-            server_id=server_id,
+            server_id=server_id, transition_id=transition_id,
         )
         if not prepared.owns_creation_claim:
             return self._response(prepared.order, prepared.tariff_name, prepared.attempt)
@@ -114,6 +115,7 @@ class CreatePayment:
         username: str | None,
         name_or_nick: str | None,
         server_id: int | None = None,
+        transition_id: UUID | None = None,
     ) -> PreparedPaymentOrder:
         async with self.uow_factory() as uow:
             user = await uow.users.get_entity_by_contact("telegram_id", str(telegram_id))
@@ -155,11 +157,15 @@ class CreatePayment:
             attempt = await uow.payments.get_latest_attempt_entity(order.id)
             if attempt is not None and order.metadata.get("capacity", {}).get("server_id") != server_id:
                 raise ConflictError("The original order selected a different location")
+            if attempt is not None and order.metadata.get("capacity", {}).get("transition_id") != (
+                str(transition_id) if transition_id else None
+            ):
+                raise ConflictError("The original order selected different transition terms")
             if attempt is None:
                 if self.capacity and self.capacity.policy.enabled:
-                    await self.capacity.checkout(uow, order, server_id=server_id)
+                    await self.capacity.checkout(uow, order, server_id=server_id, transition_id=transition_id)
                     now = self._now()
-                elif server_id is not None:
+                elif server_id is not None or transition_id:
                     raise ValidationError("Location selection is disabled")
             proof: dict[str, Any] = {}
             if attempt is not None:
@@ -306,5 +312,6 @@ class CreatePayment:
             "provider_payment_id": attempt.provider_payment_id,
             "tariff_name": tariff_name,
             **({"purchase_kind": order.metadata["capacity"]["kind"],
+                "switch_at": order.metadata["capacity"].get("switch_at"),
                 "reserved_until": order.metadata["capacity"]["held_until"]} if "capacity" in order.metadata else {}),
         }

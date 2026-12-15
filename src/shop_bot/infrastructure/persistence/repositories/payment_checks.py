@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     access_fulfillments, payment_cases, payment_check_requests as requests, payment_checks as checks, payment_effects,
-    payment_orders, provider_transactions, subscription_periods, vpn_configurations,
+    payment_orders, provider_transactions, subscription_periods, vpn_configurations, tariff_transitions,
 )
 
 
@@ -131,11 +131,16 @@ class PaymentCheckRepository:
             p.starts_at, p.expires_at, p.is_paid, disputed.label("disputed"), ready.label("ready"),
             refunds.label("refunded_minor"),
             access_fulfillments.c.status.label("delivery"), access_fulfillments.c.choice,
-            access_fulfillments.c.offered_at, access_fulfillments.c.paid_at.label("waiting_since"),
+            access_fulfillments.c.offered_at,
+            func.coalesce(access_fulfillments.c.delivery_due_at, access_fulfillments.c.paid_at).label("waiting_since"),
+            tariff_transitions.c.switch_at, tariff_transitions.c.proposal, tariff_transitions.c.agreement,
+            tariff_transitions.c.status.label("plan_status"), tariff_transitions.c.revision.label("plan_revision"),
+            tariff_transitions.c.snapshot.label("plan_snapshot"),
         ).select_from(
             payment_orders.outerjoin(checks, c.payment_order_id == o.payment_order_id)
             .outerjoin(subscription_periods, p.payment_order_id == o.payment_order_id)
             .outerjoin(access_fulfillments, access_fulfillments.c.payment_order_id == o.payment_order_id)
+            .outerjoin(tariff_transitions, tariff_transitions.c.payment_order_id == o.payment_order_id)
         ).where(o.user_id == user_id)
         if order_id is not None:
             stmt = stmt.where(o.payment_order_id == order_id)

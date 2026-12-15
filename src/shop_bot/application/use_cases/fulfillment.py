@@ -67,6 +67,22 @@ async def accept_paid_order(uow: UnitOfWork, order: PaymentOrder, now: datetime)
         raise RuntimeError("Missing checkout record for a reserved payment")
     if row["status"] not in ("invoice", "cancelled"):
         return row["subscription_id"]
+    if order.metadata["capacity"].get("transition_id"):
+        plan = await uow.capacity.plan_for_order(oid, lock=True)
+        if not plan or plan["user_id"] != order.user_id or plan["target_tariff_id"] != order.tariff_id:
+            raise RuntimeError("Scheduled order has no matching terms")
+        if plan["source_subscription_id"] != row["subscription_id"]:
+            raise RuntimeError("Scheduled order changed its original subscription")
+        state = "review" if plan["status"] != "awaiting" or await uow.capacity.other_plan(
+            order.user_id, exclude=oid,
+        ) else "scheduled"
+        await uow.capacity.amend_plan(plan["transition_id"], now=now, status=state, checked_at=None)
+        await uow.capacity.amend(oid, now=now, paid_at=now, status=state)
+        await uow.audit.append(
+            event_name=AuditEventName.PLAN_CHANGED, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
+            aggregate_id=oid, created_at=now, payload={"action": state, "revision": plan["revision"]},
+        )
+        return None
     profile = await uow.vpn.get_active_entity_for_subscription(subscription.id) if subscription and subscription.id else None
     different_place = bool(
         profile and row["requested_server_id"]
@@ -115,6 +131,18 @@ async def cancel_delivery(uow: UnitOfWork, order: PaymentOrder, now: datetime) -
     await uow.capacity.release(oid, now=now)
     await uow.capacity.amend(oid, now=now, status="cancelled")
     await uow.finance.resolve(f"delivery_refund:{oid}", now=now, reason="full_refund")
+    if order.metadata["capacity"].get("transition_id"):
+        plan = await uow.capacity.plan_for_order(oid, lock=True)
+        if plan and plan["status"] != "applied":
+            await uow.capacity.amend_plan(
+                plan["transition_id"], now=now, status="cancelled", revision=plan["revision"] + 1,
+            )
+            await uow.finance.resolve(f"plan:{oid}", now=now, reason="full_refund")
+            await uow.audit.append(
+                event_name=AuditEventName.PLAN_CHANGED, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
+                aggregate_id=oid, created_at=now, payload={"action": "cancelled", "revision": plan["revision"] + 1},
+            )
+            return True, None
     if work["status"] == "ready":
         return False, None
     await uow.finance.resolve(f"delivery:{oid}", now=now, reason="full_refund")

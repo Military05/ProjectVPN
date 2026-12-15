@@ -663,7 +663,7 @@ async def test_0016_schedules_only_latest_open_attempt_and_guards_history() -> N
 async def test_0017_to_0019_roundtrips_and_guards_for_staff_and_ledger_history() -> None:
     async with _migration_database() as (engine, database_url):
         _migrate("20261212_0016", database_url)
-        for version in (17, 18, 19, 20, 21):
+        for version in (17, 18, 19, 20, 21, 22):
             _migrate(f"20261212_00{version}", database_url)
             _migrate(f"20261212_00{version-1}", database_url, action="downgrade")
             _migrate(f"20261212_00{version}", database_url)

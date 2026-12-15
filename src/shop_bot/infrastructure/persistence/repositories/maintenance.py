@@ -14,7 +14,7 @@ from shop_bot.domain.reconciliation import (
     ReconciliationAnomalyKind,
 )
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
-    access_fulfillments,
+    access_fulfillments, tariff_transitions,
     maintenance_leases,
     node_tasks,
     panel_provision_tasks,
@@ -126,6 +126,11 @@ class MaintenanceRepository:
                 subscription_periods.c.expires_at > now,
             )
         )
+        switching = exists(select(1).select_from(tariff_transitions).where(
+            tariff_transitions.c.source_subscription_id == subscriptions.c.subscription_id,
+            tariff_transitions.c.status == "scheduled", tariff_transitions.c.switch_at <= now,
+            tariff_transitions.c.switch_at > now - timedelta(minutes=5),
+        ))
         delivery = exists(select(1).select_from(access_fulfillments).where(
             access_fulfillments.c.subscription_id == subscriptions.c.subscription_id,
             access_fulfillments.c.status.in_(("paid_waiting", "issuing")),
@@ -139,7 +144,7 @@ class MaintenanceRepository:
             subscriptions.c.subscription_id,
         ).where(
             subscriptions.c.status == "active",
-            ~exists(remaining_period), ~delivery,
+            ~exists(remaining_period), ~delivery, ~switching,
         )
 
         revoke_vpn = (
@@ -157,7 +162,7 @@ class MaintenanceRepository:
             .where(
                 vpn_configurations.c.status.in_(_REMOTE_LIVE_VPN_STATUSES),
                 or_(subscriptions.c.status != "active",
-                    and_(~current_period, or_(~delivery, vpn_configurations.c.status != "provisioning"))),
+                    and_(~current_period, ~switching, or_(~delivery, vpn_configurations.c.status != "provisioning"))),
             )
         )
 

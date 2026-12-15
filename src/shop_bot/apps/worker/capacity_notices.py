@@ -12,6 +12,9 @@ async def send_capacity_notices(control: CapacityControl, token: str) -> dict[st
             if kind == "seat":
                 body = "Появилось свободное место. Наличие проверим ещё раз при выборе локации. Брони пока нет."
                 label, callback = "Проверить места", "ui2:t"
+            elif kind == "plan":
+                body = f"Условия перехода по заказу №{order_id} изменились. Проверьте дату в заказе и подтвердите решение."
+                label, callback = "Проверить переход", f"ui2:check:{order_id}"
             else:
                 body = (f"Заказ №{order_id} оплачен. Выдача задерживается. Можно подождать или запросить возврат."
                         " Оплаченный срок сохранится полностью.")

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 from urllib.parse import urlparse
+from uuid import UUID
 
 import httpx
 from aiogram import F, Router
@@ -206,6 +207,9 @@ class TelegramBotController:
         router.callback_query.register(self.retry_context_callback, F.data.startswith("ui2:retry:"))
         router.callback_query.register(self.select_tariff_callback, F.data.startswith("ui2:o:"))
         router.callback_query.register(self.location_callback, F.data.startswith("ui2:loc:"))
+        router.callback_query.register(self.transition_callback, F.data.startswith("ui2:quote:"))
+        router.callback_query.register(self.transition_callback, F.data.startswith("ui2:plan:"))
+        router.callback_query.register(self.transition_callback, F.data.startswith("ui2:pc:"))
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:watch:"))
         router.callback_query.register(self.capacity_callback, F.data.startswith("ui2:dc:"))
         router.callback_query.register(self.retry_order_callback, F.data.startswith("ui2:r:"))
@@ -359,10 +363,14 @@ class TelegramBotController:
         buttons = []
         for item in offer["locations"][:50]:
             prefix = "Продлить · " if item["renewal"] else ""
-            buttons.append([InlineKeyboardButton(
-                text=prefix + item["name"][:48], callback_data=f"ui2:loc:{tariff_id}:{item['server_id']}:{intent_id}",
-            )])
-        message = "Выберите локацию. Место закрепится за вами при создании счёта."
+            callback_data = f"ui2:loc:{tariff_id}:{item['server_id']}:{intent_id}"
+            if item.get("transition"):
+                prefix = "Переход · "
+                callback_data = f"ui2:quote:{tariff_id}:{item['server_id']}"
+            buttons.append([InlineKeyboardButton(text=prefix + item["name"][:48], callback_data=callback_data)])
+        message = ("Выберите локацию. Перед сменой тарифа или локации покажем условия и дату перехода."
+                   if any(item.get("transition") for item in offer["locations"])
+                   else "Выберите локацию. Для новой покупки закрепим место при создании счёта.")
         if lost:
             message = "Это место уже заняли. Счёт не выставлен. Выберите другую локацию."
         if not buttons:
@@ -412,11 +420,80 @@ class TelegramBotController:
         rows.append([InlineKeyboardButton(text="Главное меню", callback_data="ui2:h")])
         await self._presenter.replace_message(target, message, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
+    async def transition_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        parts = (callback.data or "").split(":")
+        user = callback.from_user.id
+        if len(parts) == 3 and parts[1] == "plan":
+            try:
+                key = UUID(parts[2]).hex
+                quote = await self._backend.transition_detail(user, key)
+            except (ValueError, httpx.HTTPError):
+                return await self._render_stale_callback(callback)
+            return await self._create_order(
+                callback, tariff_id=quote["tariff_id"], server_id=quote["server_id"],
+                intent_id=key, transition_id=key,
+            )
+        quote_request = len(parts) == 4 and parts[1] == "quote"
+        decision = len(parts) == 5 and parts[1] == "pc" and parts[4] in {"agree", "ask", "refund"}
+        if not (quote_request or decision) or any(
+            not x.isascii() or not x.isdecimal() or not 0 < int(x) < 2**63 for x in parts[2:4]
+        ):
+            return await self._render_stale_callback(callback)
+        target = await self._presenter.render_callback(
+            callback, "Уточняю условия…", preserve_source=_is_artifact_source(callback),
+        )
+        if target is None:
+            return
+        first, second = int(parts[2]), int(parts[3])
+        rows = []
+        try:
+            if quote_request:
+                offer = await self._backend.transition_quote(user, first, second)
+                end = datetime.fromisoformat(offer["switch_at"]).astimezone(UTC)
+                days, rest = divmod(offer["remaining_seconds"], 86400)
+                amount = escape(_format_price(offer["amount_minor"], offer["currency"]))
+                route = ("Текущий профиль сохранится." if offer["reuse"] else
+                         "Получите новый профиль. Место проверим в день перехода. Срок начнётся после выдачи.")
+                message = (
+                    f"<b>Переход после окончания подписки</b>\n\n"
+                    f"Сейчас — {escape(offer['current_name'])}. Осталось {days} дн. {rest//3600} ч. {rest%3600//60} мин.\n"
+                    f"Новый тариф — {escape(offer['new_name'])}, {_format_period(offer['days'])}.\n"
+                    f"Локация — {escape(offer['location'])}.\n"
+                    f"К оплате — <b>{amount}</b>.\n"
+                    f"Переход — {end:%d.%m.%Y %H:%M} UTC.\n\n{route}"
+                )
+                rows.append([InlineKeyboardButton(
+                    text=f"Подтвердить и перейти к оплате · {_format_price(offer['amount_minor'], offer['currency'])}",
+                    callback_data=f"ui2:plan:{UUID(offer['transition_id']).hex}",
+                )])
+            elif parts[4] == "ask":
+                message = f"Остановить переход по заказу №{first} и передать заявку на возврат сотруднику? Текущий тариф сохранится."
+                rows.append([InlineKeyboardButton(
+                    text="Да, запросить возврат", callback_data=f"ui2:pc:{first}:{second}:refund",
+                )])
+            else:
+                status = await self._backend.transition_decision(user, first, second, parts[4])
+                message = {
+                    "scheduled": "Новая дата подтверждена.",
+                    "refund_requested": "Переход остановлен. Сотрудник получил заявку на возврат.",
+                    "applied": "Переход начался. Проверьте доступ в заказе.",
+                    "retry": "Условия подтверждены. Ждём готовности сервера.",
+                }.get(status, "Условия изменились. Проверьте актуальную версию заказа.")
+        except (httpx.HTTPError, ValueError):
+            message = "Не удалось подтвердить переход. Проверьте ранее созданные заказы или заново выберите тариф."
+        if decision:
+            rows.append([InlineKeyboardButton(text="Посмотреть заказ", callback_data=f"ui2:check:{first}")])
+        rows.append([InlineKeyboardButton(text="К тарифам", callback_data="ui2:t"),
+                     InlineKeyboardButton(text="История заказов", callback_data="ui2:orders")])
+        await self._presenter.replace_message(target, message, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
     async def location_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
             return
         parts = (callback.data or "").split(":")
-        if len(parts) != 5 or not parts[3].isdigit() or not 0 < int(parts[3]) < 2**63:
+        if len(parts) != 5 or not parts[3].isascii() or not parts[3].isdecimal() or not 0 < int(parts[3]) < 2**63:
             return await self._render_stale_callback(callback)
         parsed = _parse_order_callback(f"ui2:o:{parts[2]}:{parts[4]}", prefix="ui2:o:")
         if not parsed:
@@ -649,6 +726,7 @@ class TelegramBotController:
         tariff_id: int,
         intent_id: str,
         server_id: int | None = None,
+        transition_id: str | None = None,
     ) -> None:
         target = await self._presenter.render_callback(
             callback,
@@ -664,11 +742,27 @@ class TelegramBotController:
                 tariff_id=tariff_id,
                 intent_id=intent_id,
                 server_id=server_id,
+                **({"transition_id": transition_id} if transition_id else {}),
                 username=callback.from_user.username,
                 name_or_nick=_display_name(callback),
             )
         except CapacityUnavailable:
             await self._show_locations(target, callback.from_user.id, tariff_id, intent_id, lost=True)
+            return
+        except httpx.HTTPStatusError as exc:
+            if transition_id and exc.response.status_code == 409:
+                await self._presenter.replace_message(
+                    target, "Условия перехода изменились или предложение истекло. Выберите тариф заново и проверьте дату и цену.",
+                    reply_markup=tariff_refresh_keyboard(),
+                )
+            else:
+                await self._presenter.replace_message(
+                    target, "Проверьте статус заказа перед повторной оплатой.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="Проверить заказ", callback_data="ui2:orders")],
+                        [InlineKeyboardButton(text="Тарифы", callback_data="ui2:t")],
+                    ]),
+                )
             return
         except TariffUnavailableError:
             await self._presenter.replace_message(
@@ -684,7 +778,9 @@ class TelegramBotController:
                 ORDER_ERROR_TEXT,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Проверить заказ", callback_data="ui2:orders")],
-                    [InlineKeyboardButton(text="Повторить запрос", callback_data=f"ui2:loc:{tariff_id}:{server_id}:{intent_id}")],
+                    [InlineKeyboardButton(text="Повторить запрос", callback_data=(
+                        f"ui2:plan:{transition_id}" if transition_id else f"ui2:loc:{tariff_id}:{server_id}:{intent_id}"
+                    ))],
                 ]) if server_id else order_error_keyboard(tariff_id, intent_id),
             )
             return
@@ -916,6 +1012,8 @@ def _tariffs_text(tariffs: list[TariffResponse]) -> str:
 
 def _payment_ready_text(order: BotCreateOrderResponse) -> str:
     hold = ""
+    if order.switch_at:
+        hold = f"Переход после оплаченного срока — {order.switch_at.astimezone(UTC):%d.%m.%Y %H:%M} UTC.\n\n"
     if order.reserved_until:
         hold = f"Место забронировано до {order.reserved_until.astimezone(UTC):%d.%m %H:%M} UTC.\n\n"
     return (
@@ -951,7 +1049,7 @@ def _parse_order_callback(data: str | None, *, prefix: str) -> tuple[int, str] |
     if len(parts) != 2:
         return None
     tariff_raw, intent_id = parts
-    if not tariff_raw.isdigit() or len(intent_id) != 10:
+    if not tariff_raw.isascii() or not tariff_raw.isdecimal() or not 0 < int(tariff_raw) < 2**63 or len(intent_id) != 10:
         return None
     allowed = set(string.ascii_letters + string.digits + "_-")
     if any(char not in allowed for char in intent_id):

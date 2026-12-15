@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from shop_bot.infrastructure.persistence.sqlalchemy.tables import (
     access_fulfillments as work, capacity_reservations as holds, capacity_sales as sales,
     capacity_notices as notices, capacity_compensations as compensation, user_contacts,
+    tariff_transitions as plans, vpn_configurations as profiles,
     nodes, payment_orders as orders, server_endpoints as endpoints, subscription_periods as periods,
 )
 
@@ -31,7 +32,7 @@ WITH occupied AS (
      WHERE status='held' AND expires_at>:now AND payment_order_id<>:exclude_order
      GROUP BY 1
 ), waiting AS (
-    SELECT coalesce(e.node_id,0) AS pool_id, count(*) AS waiting, min(f.paid_at) AS oldest
+    SELECT coalesce(e.node_id,0) AS pool_id, count(*) AS waiting, min(coalesce(f.delivery_due_at,f.paid_at)) AS oldest
       FROM access_fulfillments f JOIN server_endpoints e USING (server_endpoint_id)
      WHERE f.status IN ('paid_waiting','issuing','refund_requested')
      GROUP BY 1
@@ -181,7 +182,7 @@ class CapacityRepository:
                     SELECT server_endpoint_id, 'held' AS kind, NULL::timestamptz AS paid_at
                       FROM capacity_reservations WHERE status='held' AND expires_at>:now
                     UNION ALL
-                    SELECT server_endpoint_id, 'waiting', paid_at FROM access_fulfillments
+                    SELECT server_endpoint_id, 'waiting', coalesce(delivery_due_at,paid_at) FROM access_fulfillments
                      WHERE status IN ('paid_waiting','issuing','refund_requested')
               ) claims JOIN server_endpoints e USING (server_endpoint_id)
              GROUP BY 1,2
@@ -189,16 +190,17 @@ class CapacityRepository:
         return list(result.mappings().all())
 
     async def deliveries(self, *, due: datetime | None = None, limit: int = 100) -> list[Row]:
-        query = select(work, orders.c.user_id, orders.c.tariff_id, orders.c.provider).join(
+        started = func.coalesce(work.c.delivery_due_at, work.c.paid_at)
+        query = select(work, started.label("waiting_since"), orders.c.user_id, orders.c.tariff_id, orders.c.provider).join(
             orders, orders.c.payment_order_id == work.c.payment_order_id,
         ).where(work.c.status.in_(("paid_waiting", "issuing", "refund_requested")), orders.c.status == "paid")
         if due is not None:
             query = query.where(
                 work.c.status != "refund_requested",
-                ((work.c.alerted_at.is_(None)) & (work.c.paid_at <= due - timedelta(minutes=5)))
-                | ((work.c.offered_at.is_(None)) & (work.c.paid_at <= due - timedelta(minutes=30))),
+                ((work.c.alerted_at.is_(None)) & (started <= due - timedelta(minutes=5)))
+                | ((work.c.offered_at.is_(None)) & (started <= due - timedelta(minutes=30))),
             ).with_for_update(of=work, skip_locked=True)
-        result = await self.connection.execute(query.order_by(work.c.paid_at, work.c.payment_order_id).limit(limit))
+        result = await self.connection.execute(query.order_by(started, work.c.payment_order_id).limit(limit))
         return list(result.mappings().all())
 
     async def notice(self, *, key: str, now: datetime, **values: Any) -> None:
@@ -257,3 +259,64 @@ class CapacityRepository:
         await self.connection.execute(update(periods).where(
             periods.c.subscription_period_id == period_id,
         ).values(expires_at=extended_until))
+
+    async def create_plan(self, **values: Any) -> Row:
+        return (await self.connection.execute(insert(plans).values(**values).returning(plans))).mappings().one()
+
+    async def plan(self, transition_id: UUID, *, lock: bool = False) -> Row | None:
+        query = select(plans).where(plans.c.transition_id == transition_id)
+        return (await self.connection.execute(query.with_for_update() if lock else query)).mappings().one_or_none()
+
+    async def plan_for_order(self, order_id: int, *, lock: bool = False) -> Row | None:
+        query = select(plans).where(plans.c.payment_order_id == order_id)
+        return (await self.connection.execute(query.with_for_update() if lock else query)).mappings().one_or_none()
+
+    async def other_plan(self, user_id: int, *, exclude: int = 0) -> bool:
+        return bool(await self.connection.scalar(select(select(plans.c.transition_id).where(
+            plans.c.user_id == user_id, plans.c.payment_order_id != exclude,
+            plans.c.status.in_(("awaiting", "scheduled", "review", "refund_requested")),
+        ).exists())))
+
+    async def amend_plan(self, transition_id: UUID, *, now: datetime, **values: Any) -> Row:
+        return (await self.connection.execute(
+            update(plans).where(plans.c.transition_id == transition_id)
+            .values(updated_at=now, **values).returning(plans)
+        )).mappings().one()
+
+    async def plans_due(self, now: datetime, limit: int = 100) -> list[Row]:
+        result = await self.connection.execute(select(
+            plans.c.payment_order_id, plans.c.revision,
+        ).where(
+            plans.c.status.in_(("scheduled", "review")),
+            (plans.c.checked_at.is_(None)) | (plans.c.checked_at <= now - timedelta(seconds=55))
+            | ((plans.c.status == "scheduled") & (plans.c.switch_at <= now)),
+        ).order_by(
+            ((plans.c.status == "scheduled") & (plans.c.switch_at <= now)).desc(),
+            plans.c.checked_at.asc().nulls_first(), plans.c.switch_at, plans.c.payment_order_id,
+        ).limit(limit))
+        return list(result.mappings().all())
+
+    async def switching(self, subscription_id: int, now: datetime) -> bool:
+        return bool(await self.connection.scalar(select(select(plans.c.transition_id).where(
+            plans.c.source_subscription_id == subscription_id, plans.c.status == "scheduled",
+            plans.c.switch_at <= now, plans.c.switch_at > now - timedelta(minutes=5),
+        ).exists())))
+
+    async def old_profile_live(self, subscription_id: int) -> bool:
+        return bool(await self.connection.scalar(select(select(profiles.c.vpn_configuration_id).join(
+            plans, plans.c.source_subscription_id == profiles.c.subscription_id,
+        ).where(
+            plans.c.target_subscription_id == subscription_id, plans.c.status == "applied",
+            profiles.c.status.in_(("provisioning", "active", "failed", "revoking", "revoke_failed")),
+        ).exists())))
+
+    async def move_profile(
+        self, configuration_id: int, *, source: int, target: int, generation: int,
+    ) -> None:
+        # Keep the remote identity and its expiry history on a compatible route.
+        result = await self.connection.execute(update(profiles).where(
+            profiles.c.vpn_configuration_id == configuration_id, profiles.c.subscription_id == source,
+            profiles.c.status == "active", profiles.c.desired_state == "active", profiles.c.generation == generation,
+        ).values(subscription_id=target).returning(profiles.c.vpn_configuration_id))
+        if result.scalar_one_or_none() is None:
+            raise RuntimeError("The original profile changed while switching plans")

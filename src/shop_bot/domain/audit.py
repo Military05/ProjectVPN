@@ -2,6 +2,7 @@ from enum import StrEnum
 
 
 class AuditEventName(StrEnum):
+    PLAN_CHANGED = "plan_changed"
     CAPACITY_SALES = "capacity_sales"
     CAPACITY_COMPENSATED = "capacity_compensated"
     DELIVERY_CHOICE = "delivery_choice"

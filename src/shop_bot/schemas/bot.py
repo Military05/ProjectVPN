@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -27,7 +28,20 @@ class TariffResponse(BaseModel):
     is_enabled: bool
 
 
+class BotTransitionQuote(BaseModel):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    tariff_id: int = Field(gt=0, lt=2**63)
+    server_id: int = Field(gt=0, lt=2**63)
+
+
+class BotTransitionDecision(BaseModel):
+    telegram_id: int = Field(gt=0, lt=2**63)
+    revision: int = Field(gt=0, lt=2**31)
+    action: Literal["agree", "refund"]
+
+
 class BotCreateOrderRequest(BaseModel):
+    transition_id: UUID | None = None
     server_id: int | None = Field(default=None, gt=0, lt=2**63)
     telegram_id: int
     tariff_id: int
@@ -38,6 +52,7 @@ class BotCreateOrderRequest(BaseModel):
 
 
 class BotCreateOrderResponse(BaseModel):
+    switch_at: datetime | None = None
     purchase_kind: str | None = None
     reserved_until: datetime | None = None
     payment_order_id: int
@@ -109,7 +124,12 @@ class BotOrderStatus(BaseModel):
     currency: str
     refunded_minor: int
     state: Literal["pending", "checking", "paid", "cancelled", "unavailable", "disputed", "refunded"]
-    issuance: Literal["scheduled", "preparing", "ready", "ended", "paid_waiting", "refund_requested"] | None = None
+    issuance: Literal["scheduled", "preparing", "ready", "ended", "paid_waiting", "refund_requested", "plan_review"] | None = None
+    plan_revision: int | None = None
+    plan_name: str | None = None
+    plan_reuse: bool | None = None
+    proposed_at: datetime | None = None
+    can_confirm_plan: bool = False
     waiting_since: datetime | None = None
     offer_choice: bool = False
     wait_confirmed: bool = False

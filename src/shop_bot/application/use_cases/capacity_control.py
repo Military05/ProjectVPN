@@ -72,7 +72,7 @@ class CapacityControl:
         return {
             "enabled": policy.enabled, "notifications": self.notifications, "as_of": now,
             "pools": pools, "locations": locations, "reopen_seconds": policy.reopen_seconds,
-            "orders": [{"id": r["payment_order_id"], "age": _age(now, r["paid_at"]), "status": r["status"],
+            "orders": [{"id": r["payment_order_id"], "age": _age(now, r["waiting_since"]), "status": r["status"],
                         "choice": r["choice"], "alerted": bool(r["alerted_at"]), "offered": bool(r["offered_at"]),
                         "server_id": r["requested_server_id"]} for r in waiting],
         }
@@ -142,7 +142,7 @@ class CapacityControl:
                     )
                     await uow.finance.amend(case, due_at=now)
                     changes["alerted_at"] = now
-                if row["offered_at"] is None and row["paid_at"] <= now - timedelta(minutes=30):
+                if row["offered_at"] is None and row["waiting_since"] <= now - timedelta(minutes=30):
                     changes["offered_at"] = now
                     if self.notifications:
                         await uow.capacity.notice(
@@ -225,6 +225,11 @@ class CapacityControl:
         work = await uow.capacity.get(row["payment_order_id"])
         if not work or not order or order.user_id != row["user_id"] or order.status != "paid":
             return "suppressed"
+        if row["kind"] == "plan":
+            plan = await uow.capacity.plan_for_order(row["payment_order_id"])
+            if (plan and plan["status"] == "review"
+                    and row["request_key"] == f"plan:{order.id}:{plan['revision']}"):
+                return "sending"
         if row["kind"] == "delay" and work["status"] in ("issuing", "paid_waiting") and not work["choice"]:
             return "sending"
         return "suppressed"

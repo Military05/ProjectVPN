@@ -1149,6 +1149,7 @@ access_fulfillments = Table(
     Column("paid_at", DateTime(timezone=True)),
     Column("ready_at", DateTime(timezone=True)),
     Column("ready_source", Text),
+    Column("delivery_due_at", DateTime(timezone=True)),
     Column("last_attempt_at", DateTime(timezone=True)),
     Column("choice", Text),
     Column("alerted_at", DateTime(timezone=True)),
@@ -1218,3 +1219,34 @@ capacity_compensations = Table(
     CheckConstraint("extended_until-previous_end=lost_until-lost_from", name="duration"),
 )
 Index("ix_capacity_compensations_period", capacity_compensations.c.subscription_period_id)
+
+
+tariff_transitions = Table(
+    "tariff_transitions", metadata,
+    Column("transition_id", UUID(as_uuid=True), primary_key=True),
+    Column("user_id", BigInteger, ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False),
+    Column("payment_order_id", BigInteger, ForeignKey("payment_orders.payment_order_id", ondelete="RESTRICT"), unique=True),
+    Column("source_subscription_id", BigInteger, ForeignKey("subscriptions.subscription_id", ondelete="RESTRICT"), nullable=False),
+    Column("target_subscription_id", BigInteger, ForeignKey("subscriptions.subscription_id", ondelete="RESTRICT")),
+    Column("source_tariff_id", BigInteger, ForeignKey("tariffs.tariff_id", ondelete="RESTRICT"), nullable=False),
+    Column("target_tariff_id", BigInteger, ForeignKey("tariffs.tariff_id", ondelete="RESTRICT"), nullable=False),
+    Column("server_id", BigInteger, ForeignKey("servers.server_id", ondelete="RESTRICT"), nullable=False),
+    Column("snapshot", json_type, nullable=False),
+    Column("agreement", json_type, nullable=False),
+    Column("proposal", json_type),
+    Column("switch_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revision", Integer, nullable=False, server_default=text("1")),
+    Column("status", Text, nullable=False, server_default=text("'quoted'")),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("checked_at", DateTime(timezone=True)),
+    CheckConstraint("status IN ('quoted','awaiting','scheduled','review','refund_requested','applied','cancelled')", name="state"),
+    CheckConstraint("revision >= 1 AND expires_at > created_at", name="version"),
+    CheckConstraint("(status='quoted') = (payment_order_id IS NULL)", name="order_required"),
+    CheckConstraint("status<>'applied' OR target_subscription_id IS NOT NULL", name="target_required"),
+)
+Index("uq_tariff_transition_purchase", tariff_transitions.c.user_id, unique=True,
+      postgresql_where=text("status IN ('awaiting','scheduled')"))
+Index("ix_tariff_transition_due", tariff_transitions.c.switch_at, tariff_transitions.c.checked_at,
+      postgresql_where=text("status IN ('scheduled','review')"))

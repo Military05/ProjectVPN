@@ -197,7 +197,9 @@ async def publish_outbox_job(ctx: dict) -> dict:
 async def capacity_job(ctx: dict) -> dict:
     container = ctx["container"]
     control = container.applications.capacity_control
+    changes = await container.applications.plan_switch.run_due()
     counts = await control.run_due()
+    counts.update({f"plans_{key}": value for key, value in changes.items()})
     if control.notifications:
         from shop_bot.apps.worker.capacity_notices import send_capacity_notices
 

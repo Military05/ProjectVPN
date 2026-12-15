@@ -34,6 +34,7 @@
     ["finance", "/admin/payment-cases"],
     ["reports", "/admin/payment-reports"],
     ["capacity", "/admin/capacity"],
+    ["opsAlerts", "/admin/operations/alerts"],
     ["nodes", "/admin/nodes"],
     ["tasks", "/admin/nodes/tasks"],
     ["live", "/health/live", { public: true }],
@@ -390,6 +391,7 @@
       compensate: () => openCapacityAction(null),
       recordRefund: () => openRefundForm(Number(id)),
       orderOperations: () => openOrderOperations(Number(id)),
+      findOrder: openOrderSearch,
       provision: () => provisionSubscription(Number(id)),
       checkExpiry: () => openExpiryDialog(Number(id), "check"),
       retryExpiry: () => openExpiryDialog(Number(id), "retry"),
@@ -494,6 +496,24 @@
     }
   }
 
+  function renderDutyIncidents() {
+    const data = state.data.opsAlerts;
+    if (state.errors.opsAlerts) return alertBox("warning", "Оповещения недоступны", "Проверьте связь с журналом дежурного.");
+    if (!data?.enabled || !data.alerts?.length) return "";
+    return `<section class="stack-sm" aria-label="События дежурного"><h2 class="card-title">События дежурного</h2>${
+      data.alerts.map((item) => {
+        const active = item.status === "firing";
+        const when = new Date((active ? item.started : item.ended) * 1000).toLocaleString("ru-RU");
+        const chart = data.grafana ? `<a class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer"
+          href="${escapeAttr(data.grafana)}/d/${encodeURIComponent(item.dashboard)}">Открыть графики</a>` : "";
+        return `<div class="card stack-sm">${alertBox(active ? "warning" : "info",
+          `${active ? "Тревога" : "Восстановлено"} · ${item.title}`,
+          `${when} · ${active ? item.action : "Показатели вернулись в норму."}`)}
+          <div class="actions">${chart}</div></div>`;
+      }).join("")
+    }</section>`;
+  }
+
   function renderDashboard() {
     const tariffs = data("tariffs");
     const servers = data("servers");
@@ -529,6 +549,7 @@
         `,
       })}
       ${renderErrorSummary()}
+      ${renderDutyIncidents()}
       ${warnings.length ? alertBox("warning", "Что требует внимания", warnings.join(" ")) : ""}
       <section class="grid-4" aria-label="Ключевые метрики">
         ${statCard("Активные подписки", activeSubscriptions.length, "На загруженной странице")}
@@ -836,6 +857,25 @@
     return Array.from(totals, ([currency, minor]) => formatMoney(minor, currency)).join(" · ") || "—";
   }
 
+  function openOrderSearch() {
+    openDialog({
+      title: "Найти путь заказа",
+      subtitle: "Поиск по номеру среди всех страниц.",
+      body: `<form id="ops-search" class="stack">${field("order", "Номер заказа", "number", { required: true, min: 1, step: 1 })}</form>`,
+      footer: `<button type="button" class="btn btn-ghost" data-dialog-close>Отмена</button>
+        <button type="submit" class="btn btn-primary" form="ops-search">Найти</button>`,
+      onMount: (root) => {
+        const form = $("#ops-search", root);
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const id = Number(getFormPayload(form).order);
+          if (!Number.isSafeInteger(id) || id < 1) return showFormErrors(form, { order: "Укажите номер заказа." });
+          openOrderOperations(id);
+        });
+      },
+    });
+  }
+
   async function openOrderOperations(id) {
     const token = state.token;
     if (!token || !Number.isSafeInteger(id) || id < 1) return;
@@ -892,6 +932,21 @@
     if (!token || state.loading || document.hidden) return;
     try {
       const summary = await apiRequest("/admin/payment-reports");
+      const alerts = await apiRequest("/admin/operations/alerts").catch(() => null);
+      if (state.token === token && alerts?.enabled) {
+        const old = state.data.opsAlerts?.alerts || [];
+        const changed = alerts.alerts.filter((a) => !old.some((o) => o.name === a.name && o.updated === a.updated));
+        state.data.opsAlerts = alerts;
+        delete state.errors.opsAlerts;
+        if (changed.length) {
+          const incident = changed[0];
+          const open = incident.status === "firing";
+          showToast(open ? "warning" : "info", open ? "Новая тревога" : "Восстановлено", incident.title);
+          if (state.route === "dashboard" && !$("#modal-root").innerHTML.trim()) renderRoute();
+        }
+      } else if (state.token === token && !alerts) {
+        state.errors.opsAlerts = { status: 503 };
+      }
       if (state.token !== token) return;
       const previous = state.data.reports || {};
       state.data.reports = summary;
@@ -1296,7 +1351,8 @@
       ${pageHeader({
         title: "Платежи",
         description: "Заказы сгруппированы по статусу. Ручная отметка оплаты отделена подтверждением.",
-        actions: `<button class="btn btn-secondary" type="button" data-action="reconcile">Сверить подписки</button>`,
+        actions: `<button class="btn btn-primary" type="button" data-action="findOrder">Найти путь заказа</button>
+          <button class="btn btn-secondary" type="button" data-action="reconcile">Сверить подписки</button>`,
       })}
       ${filterBar("payments", { placeholder: "Поиск по заказу, пользователю, провайдеру", statusOptions: statusOptions(["all", "created", "pending", "paid", "failed", "cancelled"]) })}
       ${renderTable({

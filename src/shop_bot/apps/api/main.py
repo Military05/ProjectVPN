@@ -13,6 +13,7 @@ from shop_bot.apps.api.routes import (
     bot_queries,
     health,
     nodes,
+    operations,
     sandbox,
     webhooks,
 )
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(bot_commands.router)
     app.include_router(admin.router)
     app.include_router(nodes.router)
+    app.include_router(operations.router)
     app.include_router(webhooks.router)
     if not resolved_settings.is_production:
         app.include_router(sandbox.router)

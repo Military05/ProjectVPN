@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: ProjectVPN
+    orgId: 1
+    folder: ProjectVPN
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/projectvpn/dashboards

@@ -1,0 +1,19 @@
+global:
+  resolve_timeout: 5m
+route:
+  receiver: projectvpn-duty
+  group_by: [environment, alertname, owner]
+  group_wait: 20s
+  group_interval: 2m
+  repeat_interval: 2h
+receivers:
+  - name: projectvpn-duty
+    webhook_configs:
+      - url: http://api:8080/internal/operations/alerts
+        send_resolved: true
+        max_alerts: 64
+        http_config:
+          follow_redirects: false
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/ops_alert_token

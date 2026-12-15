@@ -1,0 +1,82 @@
+# Optional overlay. Use together with docker-compose.yml on a single Docker host.
+x-operations: &operations
+  OPS_ENABLED: "true"
+  OPS_LOG_PATH: /var/lib/projectvpn-ops/events.sqlite3
+  OPS_REVISION: ${OPS_REVISION:-local}
+
+services:
+  api:
+    environment:
+      <<: *operations
+      OPS_ALERT_TOKEN_FILE: /run/secrets/ops_alert_token
+      OPS_METRICS_TOKEN_FILE: /run/secrets/ops_metrics_token
+      OPS_GRAFANA_URL: ${OPS_GRAFANA_URL:-http://127.0.0.1:3100}
+    volumes:
+      - operations_data:/var/lib/projectvpn-ops
+    secrets: [ops_alert_token, ops_metrics_token]
+  worker:
+    environment:
+      <<: *operations
+      OPS_WORKER_METRICS_HOST: 0.0.0.0
+      OPS_WORKER_METRICS_PORT: "9108"
+    volumes:
+      - operations_data:/var/lib/projectvpn-ops
+    expose: ["9108"]
+  node-agent:
+    environment:
+      <<: *operations
+      OPS_METRICS_TOKEN_FILE: /run/secrets/ops_metrics_token
+    secrets: [ops_metrics_token]
+    volumes:
+      - operations_data:/var/lib/projectvpn-ops
+  prometheus:
+    secrets: [ops_metrics_token]
+    volumes:
+      - ./ops/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/monitoring/business.rules.yml:/etc/prometheus/rules/business.yml:ro
+      - ./ops/backup.rules.yml:/etc/prometheus/rules/backup.yml:ro
+      - ./ops/monitoring/archive.targets.json:/etc/prometheus/archive.targets.json:ro
+      - operations_prometheus:/prometheus
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    volumes:
+      - ./ops/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - operations_alerts:/alertmanager
+    secrets: [ops_alert_token]
+    depends_on:
+      api:
+        condition: service_healthy
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/ops_grafana_password
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3100:3000"
+    volumes:
+      - ./ops/monitoring/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/monitoring/dashboards:/var/lib/projectvpn/dashboards:ro
+      - operations_grafana:/var/lib/grafana
+    secrets: [ops_grafana_password]
+    depends_on: [prometheus]
+
+volumes:
+  operations_data:
+  operations_prometheus:
+  operations_alerts:
+  operations_grafana:
+
+secrets:
+  ops_metrics_token:
+    file: ${OPS_METRICS_TOKEN_SOURCE:?path to the private Prometheus read token}
+  ops_alert_token:
+    file: ${OPS_ALERT_TOKEN_SOURCE:?path to the private Alertmanager receiver token}
+  ops_grafana_password:
+    file: ${OPS_GRAFANA_PASSWORD_SOURCE:?path to the private Grafana admin password}

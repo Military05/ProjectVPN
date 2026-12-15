@@ -7,6 +7,7 @@ import functools
 import inspect
 import logging
 import os
+import secrets
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -27,7 +28,7 @@ duration = Histogram("projectvpn_operation_seconds", "Operation duration", ("com
 effects = Counter("projectvpn_effects", "Business outcomes observed", ("kind",))
 waiting = Histogram("projectvpn_delivery_wait_seconds", "Seconds from eligibility to first ready access",
                     buckets=(1, 5, 15, 30, 60, 120, 300, 900, 1800, 3600, 21600, 86400))
-success = Gauge("projectvpn_job_last_success_seconds", "Last successful background run in Unix seconds", ("job",))
+success = Gauge("projectvpn_job_last_success_seconds", "Last successful background run in Unix seconds", ("task",))
 dropped = Counter("projectvpn_telemetry_errors", "Telemetry writes that could not be completed")
 _FIELDS = frozenset({"order_id", "event_id", "period_id", "subscription_id", "configuration_id",
                      "node_task_id", "panel_task_id", "expiry_task_id"})
@@ -89,12 +90,18 @@ def _result(value: str) -> str:
     return "error"
 
 
-def _write(path: Path, rows: list[dict[str, Any]], days: int) -> None:
+def private_file(path: Path) -> None:
     # Each process opens only for a bounded transaction. Shared files require a local volume.
     if not path.is_absolute() or path.is_symlink() or not path.parent.is_dir():
         raise ValueError("Invalid local operation log")
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.close(fd)
+    if not path.is_file() or (os.name == "posix" and path.stat().st_mode & 0o077):
+        raise ValueError("Operation log must be private")
+
+
+def _write(path: Path, rows: list[dict[str, Any]], days: int) -> None:
+    private_file(path)
     with contextlib.closing(sqlite3.connect(path, timeout=.25)) as db, db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("""
@@ -124,6 +131,8 @@ def _history(path: Path, days: int, order_id: int) -> list[dict[str, Any]]:
     cutoff = time.time() - days * 86400
     with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.3)) as db:
         db.row_factory = sqlite3.Row
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operations'").fetchone():
+            return []
         rows = db.execute("""
             SELECT * FROM operations WHERE at >= ? AND (order_id = ? OR
              (order_id IS NULL AND event_id IN
@@ -245,6 +254,19 @@ class OperationMiddleware:
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         path = scope.get("path", "")
+        if scope["type"] == "http" and path.rstrip("/") == "/metrics":
+            settings = getattr(scope["app"].state, "settings", None)
+            file = getattr(settings, "ops_metrics_token_file", "")
+            if file:
+                try:
+                    token = (await asyncio.to_thread(Path(file).read_bytes)).strip()
+                except OSError:
+                    token = b""
+                value = dict(scope.get("headers", ())).get(b"authorization", b"")
+                if len(token) < 32 or not secrets.compare_digest(value, b"Bearer " + token):
+                    await send({"type": "http.response.start", "status": 401, "headers": []})
+                    await send({"type": "http.response.body", "body": b""})
+                    return
         route = ("api", "webhook") if path.startswith("/webhooks/") else self.routes.get(path)
         if scope["type"] != "http" or scope.get("method") != "POST" or not route:
             return await self.app(scope, receive, send)

@@ -7,7 +7,7 @@ from typing import Any
 
 from prometheus_client import Gauge, start_http_server
 
-from shop_bot.core.telemetry import dropped
+from shop_bot.core.telemetry import dropped, effects, operations
 
 logger = logging.getLogger(__name__)
 control_enabled = Gauge("projectvpn_sales_control_enabled", "Capacity admission enabled")
@@ -27,6 +27,10 @@ _STATES = ("open", "full", "unverified", "stale", "offline", "maintenance", "sta
 def start(ctx: dict[str, Any]) -> None:
     settings = getattr(ctx["container"], "settings", None)
     if getattr(settings, "ops_enabled", False) is True and settings.ops_worker_metrics_port:
+        for name in ("payment", "refund", "issued", "renewal", "duplicate", "payment_rejected", "retry"):
+            effects.labels(name).inc(0)
+        for job in ("dispatch_panel_provision_task", "dispatch_node_task", "provision_subscription"):
+            operations.labels("worker", job, "error").inc(0)
         try:
             ctx["metrics_listener"] = start_http_server(
                 port=settings.ops_worker_metrics_port, addr=settings.ops_worker_metrics_host,

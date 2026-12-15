@@ -1,0 +1,49 @@
+groups:
+  - name: projectvpn-business
+    rules:
+      - alert: ProjectVPNDeliveryLate
+        expr: max by (environment) (projectvpn_oldest_wait_seconds) > 300
+        labels: {severity: critical, owner: delivery}
+        annotations:
+          summary: "Выдача оплаченного заказа задерживается"
+          dashboard: pv-delivery
+          runbook: docs/ops/MONITORING_RU.md
+      - alert: ProjectVPNNoSeats
+        expr: |
+          (max by (environment) (projectvpn_pools{state="open"}) == 0)
+          and (max by (environment) (projectvpn_sales_control_enabled) == 1)
+          and (sum by (environment) (projectvpn_pools{state!="maintenance"}) > 0)
+        for: 1m
+        labels: {severity: warning, owner: operations}
+        annotations:
+          summary: "Нет узла, принимающего новые покупки"
+          dashboard: pv-capacity
+          runbook: docs/ops/MONITORING_RU.md
+      - alert: ProjectVPNWorkerStale
+        expr: |
+          (time() - max by (environment) (projectvpn_job_last_success_seconds{task="capacity"}) > 120)
+          or (time() - max by (environment) (projectvpn_snapshot_seconds) > 120)
+          or absent_over_time(projectvpn_job_last_success_seconds{task="capacity"}[2m])
+        labels: {severity: critical, owner: operations}
+        annotations:
+          summary: "Два пропущенных цикла worker"
+          dashboard: pv-infrastructure
+          runbook: docs/ops/MONITORING_RU.md
+      - alert: ProjectVPNRefundStalled
+        expr: max by (environment) (projectvpn_stalled_refunds) > 0
+        labels: {severity: critical, owner: payments}
+        annotations:
+          summary: "Подтверждённый возврат ожидает обработки"
+          dashboard: pv-payments
+          runbook: docs/ops/MONITORING_RU.md
+      - alert: ProjectVPNAgentDown
+        expr: |
+          (min by (environment) (up{job="shopbot-agent"}) == 0)
+          unless ((sum by (environment) (projectvpn_pools{state!="maintenance"}) == 0)
+          and (sum by (environment) (projectvpn_pools{state="maintenance"}) > 0))
+        for: 2m
+        labels: {severity: warning, owner: operations}
+        annotations:
+          summary: "Агент не отвечает на опрос"
+          dashboard: pv-capacity
+          runbook: docs/ops/MONITORING_RU.md

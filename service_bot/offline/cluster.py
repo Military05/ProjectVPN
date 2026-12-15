@@ -35,7 +35,7 @@ class Cluster:
             raise ValueError("Invalid stand role")
         return f"host={self.home} port={self.port} user={role} dbname=postgres connect_timeout=4"
 
-    def initialize(self):
+    def initialize(self, *, apply_migrations=True):
         username = pwd.getpwuid(os.getuid()).pw_name
         if not re.fullmatch(r"[a-zA-Z0-9._-]+", username):
             raise ValueError("Unsupported local username")
@@ -74,19 +74,23 @@ class Cluster:
                 "CREATE ROLE svc_migrate LOGIN; CREATE ROLE svc_bot LOGIN; "
                 "CREATE ROLE svc_panel LOGIN; ALTER DATABASE postgres OWNER TO svc_migrate"
             )
-        with psycopg.connect(self.dsn("svc_migrate"), autocommit=True) as db:
-            db.execute("SET search_path TO public, pg_temp")
-            migrate(db, grants=True)
+        if apply_migrations:
+            with psycopg.connect(self.dsn("svc_migrate"), autocommit=True) as db:
+                db.execute("SET search_path TO public, pg_temp")
+                migrate(db, grants=True)
 
 
 @contextmanager
-def temporary_cluster(binaries):
+def temporary_cluster(binaries, *, workspace="/tmp", apply_migrations=True):
     if not os.getuid():
         raise ValueError("Run as a regular user")
-    with tempfile.TemporaryDirectory(prefix="family-stand-", dir="/tmp") as name:
-        cluster = Cluster(Path(name).resolve(), Path(binaries).resolve(strict=True))
+    with tempfile.TemporaryDirectory(prefix="family-stand-", dir=workspace) as name:
+        root = Path(name).resolve()
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,82}", str(root)):
+            raise ValueError("Use a short local workspace without special characters")
+        cluster = Cluster(root, Path(binaries).resolve(strict=True))
         try:
-            cluster.initialize()
+            cluster.initialize(apply_migrations=apply_migrations)
             yield cluster
         finally:
             if (cluster.data / "postmaster.pid").exists():

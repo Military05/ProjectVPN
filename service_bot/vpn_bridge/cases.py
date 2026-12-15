@@ -1,10 +1,10 @@
 """Family owns the conversation. ProjectVPN receives only a number and a progress state."""
 
-import asyncio
 import re
 from dataclasses import dataclass
 
 import support
+from lifecycle import sleep, tick
 from storage import row, select
 
 from . import views
@@ -104,6 +104,6 @@ async def sync_one(store, cfg):
 
 
 async def worker(store, cfg):
-    while cfg.vpn is not None:
+    while cfg.vpn is not None and tick():
         if not await sync_one(store, cfg):
-            await asyncio.sleep(0.8)
+            await sleep(0.8)

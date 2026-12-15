@@ -3,6 +3,10 @@ import logging
 import os
 from pathlib import Path
 
+import payment_reminders
+import staff_card_edits
+import staff_cleanup
+import staff_reminders
 from aiogram import Bot
 from aiogram.exceptions import (
     TelegramAPIError,
@@ -11,21 +15,17 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.utils.token import TokenValidationError
-from dotenv import load_dotenv
-from psycopg import Error as PostgresError
-from psycopg import OperationalError
-
-import payment_reminders
-import staff_card_edits
-import staff_cleanup
-import staff_reminders
 from application import bind_installation
 from broadcast import news_sender
 from config import Config
 from delivery import sender
+from dotenv import load_dotenv
 from lifecycle import Runtime, sleep
+from psycopg import Error as PostgresError
+from psycopg import OperationalError
 from storage import database, rows
 from telegram_input import poll
+from vpn_bridge import cases, checkout
 
 logger = logging.getLogger(__name__)
 
@@ -52,17 +52,19 @@ async def session(env, runtime):
             if runtime.stop.is_set():
                 return
             logger.info("Бот запущен")
-            await runtime.workers(
-                {
-                    "delivery": sender(store, bot, cfg),
-                    "cleanup": staff_cleanup.worker(store, bot, cfg),
-                    "cards": staff_card_edits.worker(store, bot, cfg),
-                    "staff": staff_reminders.worker(store, bot, cfg),
-                    "payments": payment_reminders.worker(store, cfg),
-                    "poll": poll(store, bot, cfg),
-                    "news": news_sender(store, bot, cfg),
-                }
-            )
+            jobs = {
+                "delivery": sender(store, bot, cfg),
+                "cleanup": staff_cleanup.worker(store, bot, cfg),
+                "cards": staff_card_edits.worker(store, bot, cfg),
+                "staff": staff_reminders.worker(store, bot, cfg),
+                "payments": payment_reminders.worker(store, cfg),
+                "poll": poll(store, bot, cfg),
+                "news": news_sender(store, bot, cfg),
+            }
+            if cfg.vpn is not None:
+                jobs["vpn_orders"] = checkout.worker(store, cfg)
+                jobs["vpn_support"] = cases.worker(store, cfg)
+            await runtime.workers(jobs)
 
 
 async def supervise(env, runtime):

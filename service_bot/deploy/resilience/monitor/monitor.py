@@ -267,10 +267,11 @@ def bot_checks(status, hb, now, billing):
     workers = hb.get("workers", {})
     if not isinstance(timers, dict) or not isinstance(workers, dict):
         valid = False
+    optional = ("vpn_orders", "vpn_support") if valid and ("vpn_orders" in workers or "vpn_support" in workers) else ()
     workers_ok = valid and all(
         fresh(now, workers.get(n), 180)
         or (type(timers.get(n)) in (int, float) and now < timers[n])
-        for n in WORKERS
+        for n in (*WORKERS, *optional)
     )
     # Confirm getUpdates even for an empty inbox. A large batch may still be
     # consuming updates from the last successful response.

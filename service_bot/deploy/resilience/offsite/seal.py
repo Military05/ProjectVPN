@@ -68,6 +68,7 @@ MODULES = {
     "telegram_input",
     "views",
 }
+VPN_BRIDGE = {"__init__", "cases", "checkout", "client", "routes", "views"}
 ADMIN = {
     "__init__",
     "__main__",
@@ -82,6 +83,7 @@ ADMIN = {
     "settings",
     "shifts",
     "tariffs",
+    "vpn",
 }
 EXTRAS = (
     "notify.py",
@@ -95,9 +97,9 @@ BLOCKED = re.compile(
     rb"|(?:https?|postgres(?:ql)?|socks5)://[^/\s:@]+:[^/\s@]+@"
     rb"|(?im:^\s*SetCredential(?:Encrypted)?\s*=)"
     rb"|(?im:(?:^\s*Environment\s*=.*?\b|^\s*)(?:BOT_TOKEN|TELEGRAM_TOKEN|PGPASSWORD|"
-    rb"SECRET_KEY|ACCESS_TOKEN|SSH_PRIVATE_KEY|API_KEY|PASSWORD)\s*=\s*['\"])"
+    rb"SECRET_KEY|ACCESS_TOKEN|SSH_PRIVATE_KEY|API_KEY|FAMILY_VPN_(?:INTERNAL|ADMIN)_KEY|PASSWORD)\s*=\s*['\"])"
     rb"|(?m:^\s*(?:Environment\s*=.*?\b)?(?:BOT_TOKEN|TELEGRAM_TOKEN|PGPASSWORD|"
-    rb"SECRET_KEY|ACCESS_TOKEN|SSH_PRIVATE_KEY|API_KEY|PASSWORD)\s*=)"
+    rb"SECRET_KEY|ACCESS_TOKEN|SSH_PRIVATE_KEY|API_KEY|FAMILY_VPN_(?:INTERNAL|ADMIN)_KEY|PASSWORD)\s*=)"
 )
 
 
@@ -154,6 +156,13 @@ def selected(root):
     for file in sorted((app / "admin").glob("*.py")):
         if file.stem in ADMIN:
             yield file
+    # The former Family release has no bridge. Never accept a partially installed new one.
+    if (app / "migrations/029_vpn_intents.sql").is_file() or (app / "vpn_bridge").exists():
+        check((app / "admin/vpn.py").is_file())
+        for module in sorted(VPN_BRIDGE):
+            source = app / "vpn_bridge" / f"{module}.py"
+            check(source.is_file())
+            yield source
     for name in ["requirements.txt", "grants.sql"]:
         yield app / name
     migrations = sorted((app / "migrations").glob("*.sql"))
@@ -201,9 +210,10 @@ def selected(root):
         if UNIT.fullmatch(file.name):
             yield file
         if file.name.endswith(".d") and UNIT.fullmatch(file.name[:-2]):
-            override = file / "50-family-reliability.conf"
-            if override.exists():
-                yield override
+            for name in ("50-family-reliability.conf", "60-projectvpn.conf"):
+                override = file / name
+                if override.exists():
+                    yield override
     for name in EXTRAS:
         part = root / "srv/family/reliability" / name
         if part.exists():

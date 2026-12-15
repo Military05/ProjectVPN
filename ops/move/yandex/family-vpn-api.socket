@@ -1,0 +1,11 @@
+[Unit]
+Description=Local ProjectVPN API socket for the isolated Family services
+
+[Socket]
+ListenStream=/run/family-vpn-api/api.sock
+SocketUser=svc_bot
+SocketGroup=svc_panel
+SocketMode=0660
+DirectoryMode=0755
+Accept=no
+RemoveOnStop=yes

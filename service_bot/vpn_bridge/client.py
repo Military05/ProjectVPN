@@ -1,11 +1,13 @@
-"""Server-to-server API. Only opaque, local stand settings cross the process boundary."""
+"""Internal API over loopback on a Mac or the isolated Family Unix socket on Linux."""
 
 import asyncio
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import aiohttp
 
+SOCKET = "/opt/family/vpn-api/api.sock"
 BUYERS = tuple(range(8_000_000_000_001_001, 8_000_000_000_001_005))
 
 
@@ -24,11 +26,15 @@ class Endpoint:
     base: str
     key: str = field(repr=False)
     admin: bool = False
+    unix: bool = False
     notices: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
         match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", self.base)
-        if not match or not 1024 <= int(match[1]) <= 65535:
+        if self.unix:
+            if self.base != "http://localhost":
+                raise ValueError("Unexpected socket authority")
+        elif not match or not 1024 <= int(match[1]) <= 65535:
             raise ValueError("VPN beta requires a loopback port")
         if not re.fullmatch(r"[a-f0-9]{64}", self.key):
             raise ValueError("VPN beta requires a temporary key")
@@ -42,6 +48,23 @@ class Endpoint:
             for k in ("CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED")
         ):
             raise ValueError("External delivery must be disabled")
+        transport = env.get("FAMILY_VPN_TRANSPORT", "loopback")
+        if transport == "unix":
+            if any(
+                env.get(k)
+                for k in ("FAMILY_VPN_URL", "FAMILY_VPN_ADMIN_KEY", "FAMILY_VPN_INTERNAL_KEY")
+            ):
+                raise ValueError("Socket mode requires a systemd credential only")
+            directory = Path(env.get("CREDENTIALS_DIRECTORY", ""))
+            path = directory / ("vpn.admin" if admin else "vpn.internal")
+            if not directory.is_absolute() or path.is_symlink() or not path.is_file():
+                raise ValueError("VPN credential unavailable")
+            if path.stat().st_mode & 0o077 or not 64 <= path.stat().st_size <= 66:
+                raise ValueError("Check VPN credential permissions and size")
+            key = path.read_text(encoding="ascii").rstrip("\r\n")
+            return cls("http://localhost", key, admin=admin, unix=True)
+        if transport != "loopback":
+            raise ValueError("Unknown VPN transport")
         name = "FAMILY_VPN_ADMIN_KEY" if admin else "FAMILY_VPN_INTERNAL_KEY"
         return cls(env["FAMILY_VPN_URL"], env[name], admin)
 
@@ -64,7 +87,9 @@ class Client:
 
     async def __aenter__(self):
         header = "X-Admin-Token" if self.endpoint.admin else "X-Internal-Api-Key"
+        connector = aiohttp.UnixConnector(path=SOCKET) if self.endpoint.unix else None
         self.session = aiohttp.ClientSession(
+            connector=connector,
             headers={header: self.endpoint.key},
             trust_env=False,
             timeout=aiohttp.ClientTimeout(total=2.5, connect=0.8),

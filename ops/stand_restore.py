@@ -144,17 +144,33 @@ def reopen(
             require(renewal != first["order_id"], "duplicate_invoice")
             records = asyncio.run(panel_export(view))
             require(records == [{**original, "expires": original["expires"] + 30 * 86400}], "incorrect_extension")
-    sink = lab.folder / "delivery-sink"
-    sink.touch(mode=0o600, exist_ok=False)
-    worker = services.enter_context(lab.service("worker", command=command, CUSTOMER_MESSAGES_ENABLED="true"))
-    services.enter_context(lab.service("api", command=command, CUSTOMER_MESSAGES_ENABLED="true"))
+    worker = services.enter_context(lab.service("worker", command=command))
+    services.enter_context(lab.service("api", command=command))
     view.uid = BROWSER_ID + 1
     view.previous = None
     wait_for(worker, lambda: view.terms()["server_id"], "capacity")
     require(buy(view) not in (first["order_id"], renewal), "duplicate_invoice")
-    wait_for(worker, lambda: int(sql("SELECT count(*) FROM notification_deliveries WHERE status='sent'")) > 0,
-             "test_delivery")
-    sent = len(sink.read_text().splitlines())
+    # Exercise the delivery ledger without enabling the external sender in any child.
+    from stand_notices import StandNotices
+
+    accepted = []
+
+    def capture(recipient, action, **_):
+        require(action == "notify" and recipient in lab.participants, "unexpected_test_recipient")
+        accepted.append(True)
+        return {"accepted": True}
+
+    with asyncio.Runner() as runner:
+        notices = StandNotices(lab, capture)
+        try:
+            def delivered():
+                runner.run(notices.pump())
+                return bool(accepted)
+
+            wait_for(worker, delivered, "test_delivery")
+        finally:
+            runner.run(notices.close())
+    sent = len(accepted)
     require(sent > 0 and sql("SELECT count(*) FROM notification_deliveries WHERE status='sent'") == str(sent),
             "message_ack_not_verified")
     require(sql("SELECT count(*) FROM payment_effects") == sql("SELECT count(*) FROM subscription_periods WHERE is_paid")

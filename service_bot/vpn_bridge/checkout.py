@@ -1,6 +1,5 @@
 """Offer snapshot and durable order creation. Network I/O is outside all Family transactions."""
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -8,6 +7,7 @@ import re
 import secrets
 from dataclasses import dataclass
 
+from lifecycle import sleep, tick
 from storage import row
 
 from . import views
@@ -200,9 +200,9 @@ async def process(store, cfg, uid=None, token=None):
 
 
 async def worker(store, cfg):
-    while cfg.vpn is not None:
+    while cfg.vpn is not None and tick():
         if not await process(store, cfg):
-            await asyncio.sleep(1)
+            await sleep(1)
 
 
 async def outcome(store, cfg, uid, token):

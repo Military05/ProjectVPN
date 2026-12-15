@@ -64,7 +64,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(nodes.router)
     app.include_router(operations.router)
     app.include_router(webhooks.router)
-    if not resolved_settings.is_production:
+    if resolved_settings.beta_simulation:
+        app.include_router(sandbox.beta_router)
+    elif not resolved_settings.is_production and not resolved_settings.closed_beta_enabled:
         app.include_router(sandbox.router)
     admin_ui.register_admin_ui(app)
 

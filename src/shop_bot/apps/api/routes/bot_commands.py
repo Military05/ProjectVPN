@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.application.commands.create_payment_order import create_payment_order
@@ -98,6 +98,9 @@ async def create_order_endpoint(
     payload: BotCreateOrderRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> BotCreateOrderResponse:
+    settings = container.settings
+    if settings.closed_beta_enabled and payload.provider not in (None, settings.payment_default_provider):
+        raise HTTPException(status_code=422, detail="Provider unavailable in this beta")
     order = await create_payment_order(
         container,
         telegram_id=payload.telegram_id,

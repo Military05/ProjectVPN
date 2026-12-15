@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse, unquote
 
-from pydantic import AnyHttpUrl, Field, model_validator
+from pydantic import AnyHttpUrl, Field, StrictInt, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     bot_support_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
     backend_base_url: AnyHttpUrl = "http://localhost:8080"
     bot_dedup_ttl_seconds: int = 3600
+    closed_beta_enabled: bool = False
+    beta_telegram_ids: list[StrictInt] = Field(default_factory=list)
 
     payment_default_provider: Literal["dummy", "yookassa", "cryptobot", "heleket", "ton"] = "dummy"
     payment_return_url: AnyHttpUrl = "http://localhost:8080/docs"
@@ -165,6 +167,12 @@ class Settings(BaseSettings):
         return self.app_env.strip().lower() in {"prod", "production"}
 
     @property
+    def beta_simulation(self) -> bool:
+        return (self.closed_beta_enabled and self.app_env in {"dev", "staging"}
+                and self.payment_default_provider == "dummy"
+                and self.panel_mode == self.node_agent_runtime_mode == "stub")
+
+    @property
     def node_agent_xui_inbound_id(self) -> int | None:
         if self.node_agent_runtime_mode != "xui":
             return None
@@ -172,6 +180,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_safety(self) -> "Settings":
+        if self.closed_beta_enabled != bool(self.beta_telegram_ids):
+            raise ValueError("Closed beta requires an explicit, nonempty participant list and switch")
+        if self.closed_beta_enabled:
+            ids = self.beta_telegram_ids
+            if len(set(ids)) != len(ids) or any(not 0 < item < 2**63 for item in ids):
+                raise ValueError("Beta participants must be distinct positive Telegram IDs")
+            if self.payment_default_provider != "yookassa" and not self.beta_simulation:
+                raise ValueError("A simulated beta requires isolated stub adapters in dev or staging")
+            if self.payment_default_provider == "yookassa" and (not self.yookassa_shop_id or not self.yookassa_secret_key):
+                raise ValueError("Beta shop credentials are missing")
         if self.vpn_expiry_mode != "off" and not (self.vpn_expiry_direct or self.vpn_expiry_node_ids):
             raise ValueError("Select direct panel or explicit node IDs for expiry synchronization")
         if any(node_id <= 0 for node_id in self.vpn_expiry_node_ids):

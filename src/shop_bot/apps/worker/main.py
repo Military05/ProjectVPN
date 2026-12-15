@@ -238,7 +238,8 @@ async def deliver_notification_job(ctx: dict, delivery_id: int) -> dict:
     from shop_bot.apps.worker.notify import deliver_telegram
 
     container = ctx["container"]
-    sender = partial(deliver_telegram, container.settings.bot_token)
+    allowed = container.settings.beta_telegram_ids if container.settings.closed_beta_enabled else None
+    sender = partial(deliver_telegram, container.settings.bot_token, allowed=allowed)
     return {"status": await container.applications.notifications.deliver(delivery_id, sender)}
 
 
@@ -253,7 +254,8 @@ async def capacity_job(ctx: dict) -> dict:
     if control.notifications and not container.settings.customer_messages_enabled:
         from shop_bot.apps.worker.capacity_notices import send_capacity_notices
 
-        counts.update(await send_capacity_notices(control, container.settings.bot_token))
+        allowed = container.settings.beta_telegram_ids if container.settings.closed_beta_enabled else None
+        counts.update(await send_capacity_notices(control, container.settings.bot_token, allowed=allowed))
     return counts
 
 

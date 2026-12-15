@@ -6,9 +6,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from shop_bot.application.use_cases.capacity_control import CapacityControl
 
 
-async def send_capacity_notices(control: CapacityControl, token: str) -> dict[str, int]:
+async def send_capacity_notices(
+    control: CapacityControl, token: str, *, allowed: list[int] | None = None,
+) -> dict[str, int]:
     async with Bot(token=token) as bot:
         async def send(telegram_id: int, kind: str, order_id: int | None) -> None:
+            if allowed is not None and telegram_id not in allowed:
+                raise PermissionError("outside_beta")
             if kind == "seat":
                 body = "Появилось свободное место. Наличие проверим ещё раз при выборе локации. Брони пока нет."
                 label, callback = "Проверить места", "ui2:t"

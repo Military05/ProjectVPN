@@ -11,7 +11,11 @@ from aiohttp import ClientConnectorError
 from shop_bot.domain.services.notifications import DeliveryResult, Message
 
 
-async def deliver_telegram(token: str, chat_id: int, message: Message) -> DeliveryResult:
+async def deliver_telegram(
+    token: str, chat_id: int, message: Message, *, allowed: list[int] | None = None,
+) -> DeliveryResult:
+    if allowed is not None and chat_id not in allowed:
+        return DeliveryResult("failed", "outside_beta")
     try:
         async with Bot(token=token) as bot:
             await bot.send_message(

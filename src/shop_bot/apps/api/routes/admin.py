@@ -24,6 +24,8 @@ async def runtime_info(container: ServiceContainer = Depends(get_container)) -> 
     settings = container.settings
     return {
         "version": settings.ops_revision, "environment": settings.app_env,
+        "closed_beta": settings.closed_beta_enabled, "participants": len(settings.beta_telegram_ids),
+        "simulated_payments": settings.beta_simulation,
         "new_sales_paused": settings.new_sales_paused,
         "capacity_enabled": settings.capacity_reservations_enabled,
         "notifications_enabled": settings.capacity_notifications_enabled,

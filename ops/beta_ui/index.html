@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProjectVPN · Закрытая бета</title>
+  <link rel="stylesheet" href="/beta.css">
+  <script src="/beta.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 34 38" width="31" aria-hidden="true">
+      <path d="M17 1 32 7v11c0 8-7 15-15 19C9 33 2 26 2 18V7Z" fill="#11504c"/>
+      <path d="m9 18 5 5 11-11" stroke="#adf2cf" fill="none" stroke-linecap="round" stroke-width="3"/>
+    </svg>ProjectVPN</div>
+    <span class="badge">Закрытая бета</span>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <div class="label"><span class="dot"></span> Локальный стенд</div>
+        <h1 id="status">Загружаем кабинет…</h1>
+        <p id="subtitle">Проверяем состояние подписки.</p>
+      </div>
+      <svg class="art" viewBox="0 0 260 180" aria-hidden="true">
+        <defs>
+          <linearGradient id="glass" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#b9ffdf"/><stop offset="1" stop-color="#48ae9a"/></linearGradient>
+        </defs>
+        <g fill="none" stroke="#94e9cb" stroke-width=".8" opacity=".48">
+          <ellipse cx="130" cy="145" rx="114" ry="26"/><ellipse cx="130" cy="145" rx="90" ry="19"/>
+          <ellipse cx="130" cy="145" rx="69" ry="12"/><path d="M17 142V90l56-21m170 72V55l-44-18M74 165V31l42-14"/>
+        </g>
+        <g fill="#c6ffce"><circle cx="17" cy="90" r="3"/><circle cx="243" cy="55" r="3"/><circle cx="74" cy="31" r="3"/></g>
+        <path d="M142 12 203 38v40q0 51-61 80l-14-4-48-119Z" fill="#3ba08e"/>
+        <path d="M128 8 190 34v40q0 51-62 80-62-29-62-80V34Z" fill="url(#glass)" stroke="#d7ffec" stroke-width="2"/>
+        <path d="M128 23 177 44v30q0 40-49 65-49-25-49-65V44Z" fill="#174941" stroke="#74c4ad" stroke-width="2"/>
+        <path d="M128 23v116q49-25 49-65V44Z" fill="#206357"/>
+        <path d="m103 79 16 16 33-35" stroke="#b6ffdc" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+      </svg>
+    </section>
+    <div class="hint">Учебные платежи без списаний. Профиль на этом стенде не подключает устройство к VPN.</div>
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <div class="grid">
+      <section class="card plan">
+        <h2 id="plan">Подписка</h2>
+        <div class="value" id="price">—</div>
+        <p id="detail">Подготовка тарифа</p>
+        <button id="action" disabled>Подождите…</button>
+      </section>
+      <section class="card">
+        <div class="row"><h2>Заказы</h2><button class="link" id="refresh">Обновить</button></div>
+        <div id="orders"></div>
+      </section>
+    </div>
+    <section class="card" id="periodCard" hidden><h2>Оплаченные периоды</h2><div id="periods"></div></section>
+  </main>
+  <footer>ProjectVPN · Данные хранятся на этом компьютере</footer>
+</body>
+</html>

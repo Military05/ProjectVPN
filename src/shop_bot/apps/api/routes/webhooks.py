@@ -71,6 +71,8 @@ async def _handle_payment_webhook(
     container: ServiceContainer,
 ) -> WebhookAcceptedResponse:
     settings = request.app.state.settings
+    if settings.closed_beta_enabled and (settings.beta_simulation or provider != "yookassa"):
+        raise HTTPException(status_code=404, detail="unsupported payment provider")
     if provider.strip().lower() == "yookassa":
         source_ip = _effective_client_ip(request, settings.trusted_proxy_cidrs)
         if not _in_cidrs(source_ip, settings.yookassa_webhook_allowed_networks):

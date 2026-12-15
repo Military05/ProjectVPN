@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import AsyncExitStack
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
@@ -28,6 +28,10 @@ async def run_bot() -> None:
         draining = BotDrain(container.settings.shutdown_grace_seconds)
         dispatcher.update.outer_middleware(draining)
         cleanup.push_async_callback(draining.drain)
+        if container.settings.closed_beta_enabled:
+            allowed = frozenset(container.settings.beta_telegram_ids)
+            dispatcher.message.filter(F.from_user.id.in_(allowed))
+            dispatcher.callback_query.filter(F.from_user.id.in_(allowed))
         dispatcher.include_router(
             setup_router(
                 backend=backend, deduplicator=container.deduplicator,

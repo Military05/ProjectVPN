@@ -252,6 +252,8 @@ class TelegramBotController:
         router.callback_query.register(self.account_callback, F.data.startswith("ui2:periods:"))
         router.callback_query.register(self.confirm_checkout, F.data.startswith("ui2:ok:"))
         router.callback_query.register(self.message_settings, F.data.startswith("ui2:msg:"))
+        if getattr(self._backend, "beta_simulation", False) is True:
+            router.callback_query.register(self.payment_callback, F.data.startswith("ui2:simulate:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:orders:"))
@@ -706,14 +708,15 @@ class TelegramBotController:
             return
         parts = (callback.data or "").split(":")
         raw = parts[2] if len(parts) == 3 else ""
+        simulate = parts[:2] == ["ui2", "simulate"] and getattr(self._backend, "beta_simulation", False) is True
         if parts != ["ui2", "orders"] and (
-            len(parts) != 3 or parts[:2] not in (["ui2", "check"], ["ui2", "orders"])
+            len(parts) != 3 or (not simulate and parts[:2] not in (["ui2", "check"], ["ui2", "orders"]))
             or not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63
         ):
             await self._render_stale_callback(callback)
             return
         number = int(raw) if raw else None
-        order_id = number if parts[1] == "check" else None
+        order_id = number if simulate or parts[1] == "check" else None
         target = await self._presenter.render_callback(
             callback, "Проверяю оплату…" if order_id else "Загружаю заказы…",
             preserve_source=_is_artifact_source(callback),
@@ -721,7 +724,11 @@ class TelegramBotController:
         if target is None:
             return
         try:
-            if order_id:
+            if simulate and order_id:
+                await self._backend.simulate_payment(callback.from_user.id, order_id, callback.id)
+                body = f"Тестовая оплата №{order_id} принята. Списаний нет. Проверить выдачу можно через несколько секунд."
+                keyboard = payment_dev_local_keyboard(order_id)
+            elif order_id:
                 result = await self._backend.check_order(
                     telegram_id=callback.from_user.id, order_id=order_id, request_id=callback.id,
                 )
@@ -1004,6 +1011,18 @@ class TelegramBotController:
         target: Message,
         order: BotCreateOrderResponse,
     ) -> None:
+        if order.provider == "dummy" and getattr(self._backend, "beta_simulation", False) is True:
+            number = order.payment_order_id
+            await self._presenter.replace_message(
+                target,
+                f"<b>Закрытая бета · заказ №{number}</b>\n\n"
+                "Тестовая оплата без списания денег. Профиль учебный, подключения к интернету не будет.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Подтвердить без списания", callback_data=f"ui2:simulate:{number}")],
+                    [InlineKeyboardButton(text="К заказу", callback_data=f"ui2:check:{number}")],
+                ]),
+            )
+            return
         payment_url = order.payment_url
         if not payment_url:
             await self._presenter.replace_message(

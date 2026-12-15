@@ -3,14 +3,43 @@ from __future__ import annotations
 import json
 from html import escape
 
-from fastapi import APIRouter, Depends, Form, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Path, status
 from fastapi.responses import HTMLResponse
 
 from shop_bot.apps.api.deps import get_container
 from shop_bot.application.commands.ingest_webhook_event import ingest_webhook_event
 from shop_bot.bootstrap.container import ServiceContainer
+from shop_bot.core.security import require_internal_api_key
+from shop_bot.schemas.bot import BotCheckOrderRequest
 
 router = APIRouter(tags=["sandbox"])
+beta_router = APIRouter(prefix="/bot", dependencies=[Depends(require_internal_api_key)], tags=["closed-beta"])
+
+
+@beta_router.post("/orders/{payment_order_id}/simulate")
+async def simulate_payment(
+    payload: BotCheckOrderRequest,
+    payment_order_id: int = Path(gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, bool]:
+    """Only registered for a closed, isolated beta. All payment fields come from the owned order."""
+    if not container.settings.beta_simulation:
+        raise HTTPException(status_code=404)
+    async with container.uow() as uow:
+        user = await uow.users.get_user_by_contact("telegram_id", str(payload.telegram_id))
+        order = await uow.payments.get_order(payment_order_id)
+        if not user or not order or user["user_id"] != order["user_id"] or order["provider"] != "dummy":
+            raise HTTPException(status_code=404, detail="Order not found")
+        if order["status"] == "paid":
+            return {"accepted": True}
+        attempt = await uow.payments.get_latest_attempt(payment_order_id)
+        if order["status"] != "pending" or not attempt or not attempt["provider_payment_id"]:
+            raise HTTPException(status_code=409, detail="Order is not payable")
+        data = {"payment_order_id": payment_order_id, "status": "paid",
+                "provider_payment_id": attempt["provider_payment_id"],
+                "amount_minor": int(order["amount_minor"]), "currency": order["currency"]}
+    await ingest_webhook_event(container, provider="dummy", raw_body=json.dumps(data).encode(), headers={})
+    return {"accepted": True}
 
 
 def _escape(value: object) -> str:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import string
@@ -11,9 +12,9 @@ from uuid import UUID
 
 import httpx
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from shop_bot.core.exceptions import CapacityUnavailable, OfferChanged, SalesPaused
 
@@ -32,7 +33,6 @@ from shop_bot.apps.bot.keyboards import (
     home_active_ready_keyboard,
     home_inactive_keyboard,
     home_only_keyboard,
-    instructions_keyboard,
     my_vpn_inactive_keyboard,
     my_vpn_pending_keyboard,
     my_vpn_ready_keyboard,
@@ -44,6 +44,7 @@ from shop_bot.apps.bot.keyboards import (
     tariff_refresh_keyboard,
     tariffs_keyboard,
 )
+from shop_bot.apps.bot.connect import PLATFORMS, QR_CAPTION, STAGES, guide, platform_picker, private_qr, problem
 from shop_bot.apps.bot.account_views import (
     account_navigation, parse_confirmation, payment_preview, period_view, subscription_view,
 )
@@ -76,9 +77,9 @@ HELP_TEXT = """<b>Помощь</b>
 
 INSTRUCTIONS_TEXT = """<b>Как подключить VPN</b>
 
-1. Откройте «Мой VPN» и скопируйте ключ подключения.
-2. Выберите устройство ниже.
-3. Откройте инструкцию и импортируйте ключ в приложение."""
+Выберите устройство. Для подключения на одном экране понадобится ключ из раздела «Мой VPN». Если есть второй экран, можно отсканировать QR-код.
+
+Не отправляйте ключ или QR-код другим людям, в том числе в поддержку."""
 
 BACKEND_ERROR_TEXT = """<b>Сервис временно недоступен</b>
 
@@ -232,6 +233,10 @@ class TelegramBotController:
         router.callback_query.register(self.tariffs_callback, F.data == "ui2:t")
         router.callback_query.register(self.my_vpn_callback, F.data == "ui2:v")
         router.callback_query.register(self.instructions_callback, F.data == "ui2:i")
+        router.callback_query.register(self.guide_callback, F.data.startswith("ui2:guide:"))
+        router.callback_query.register(self.guide_callback, F.data == "ui2:issue")
+        router.callback_query.register(self.guide_callback, F.data.startswith("ui2:issue:"))
+        router.callback_query.register(self.qr_callback, F.data.in_({"ui2:qr", "ui2:hide_qr"}))
         router.callback_query.register(self.help_callback, F.data == "ui2:help")
         router.callback_query.register(self.back_callback, F.data.startswith("ui2:b:"))
         router.callback_query.register(self.retry_context_callback, F.data.startswith("ui2:retry:"))
@@ -287,7 +292,7 @@ class TelegramBotController:
         await self._presenter.send_message(
             message,
             INSTRUCTIONS_TEXT,
-            reply_markup=instructions_keyboard(),
+            reply_markup=platform_picker(),
         )
 
     async def unknown_message(self, message: Message) -> None:
@@ -330,9 +335,68 @@ class TelegramBotController:
         await self._presenter.render_callback(
             callback,
             INSTRUCTIONS_TEXT,
-            reply_markup=instructions_keyboard(),
+            reply_markup=platform_picker(),
             preserve_source=_is_artifact_source(callback),
         )
+
+    async def guide_callback(self, callback: CallbackQuery) -> None:
+        if not await self._accept_callback(callback):
+            return
+        parts = (callback.data or "").split(":")
+        if parts == ["ui2", "issue"]:
+            body, markup = "На каком устройстве возникла проблема?", platform_picker(troubleshoot=True)
+        elif len(parts) not in (3, 4) or parts[2] not in PLATFORMS:
+            return await self._render_stale_callback(callback)
+        elif parts[1] == "guide" and len(parts) == 3:
+            body, markup = guide(parts[2])
+        elif parts[1] == "issue" and (len(parts) == 3 or parts[3] in STAGES):
+            body, markup = problem(parts[2], parts[3] if len(parts) == 4 else None, self._support)
+        else:
+            return await self._render_stale_callback(callback)
+        await self._presenter.render_callback(
+            callback, body, reply_markup=markup, preserve_source=_is_artifact_source(callback),
+        )
+
+    async def qr_callback(self, callback: CallbackQuery) -> None:
+        source = callback.message
+        if not isinstance(source, Message) or source.chat.type != "private" or source.chat.id != callback.from_user.id:
+            await callback.answer("Откройте «Мой VPN» в личном чате.")
+            return
+        if not await self._accept_callback(callback):
+            return
+        if callback.data == "ui2:hide_qr":
+            if source.photo and (source.caption or "").startswith(QR_CAPTION):
+                try:
+                    await source.delete()
+                except TelegramBadRequest:
+                    await source.answer("Удалите сообщение с QR-кодом вручную.")
+            return
+        try:
+            dashboard = await self._backend.get_dashboard(telegram_id=callback.from_user.id)
+            image = await asyncio.to_thread(private_qr, dashboard)
+            if not image:
+                await source.answer(
+                    "Действующий профиль пока недоступен. Проверьте состояние подписки.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="Моя подписка", callback_data="ui2:sub")],
+                        [InlineKeyboardButton(text="Домой", callback_data="ui2:h")],
+                    ]),
+                )
+                return
+            await source.answer_photo(
+                photo=BufferedInputFile(image, filename="profile.png"),
+                caption=QR_CAPTION + "\n\nОтсканируйте его с другого устройства. Не показывайте код посторонним.",
+                protect_content=True,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Скрыть QR-код", callback_data="ui2:hide_qr")],
+                    [InlineKeyboardButton(text="Инструкция", callback_data="ui2:i"),
+                     InlineKeyboardButton(text="Домой", callback_data="ui2:h")],
+                ]),
+            )
+        except (ValueError, httpx.HTTPError, TelegramAPIError):
+            # Neither the profile nor the image belongs in logs or in a support draft.
+            await source.answer("QR-код недоступен. Проверьте текущий профиль в «Мой VPN».",
+                                reply_markup=with_support(home_only_keyboard(), self._support))
 
     async def back_callback(self, callback: CallbackQuery) -> None:
         if not await self._accept_callback(callback):
@@ -1319,4 +1383,4 @@ def _is_artifact_source(callback: CallbackQuery) -> bool:
         "Тестовая оплата",
         "Оплата ещё не подтверждена",
     )
-    return "vless://" in text or any(text.startswith(header) for header in artifact_headers)
+    return text.startswith(QR_CAPTION) or "vless://" in text or any(text.startswith(header) for header in artifact_headers)

@@ -16,12 +16,6 @@ HELP_BUTTON = "🆘 Помощь"
 INSTRUCTIONS_BUTTON = "📖 Инструкции"
 BACK_BUTTON = "⬅️ Назад"
 
-ANDROID_URL = "https://telegra.ph/Instrukciya-Android-11-09"
-IOS_URL = "https://telegra.ph/Instrukciya-iOS-11-09"
-WINDOWS_URL = "https://telegra.ph/Instrukciya-Windows-11-09"
-LINUX_URL = "https://telegra.ph/Instrukciya-Linux-11-09"
-
-
 def support_button(
     username: str | None, order_id: int | None = None,
 ) -> InlineKeyboardButton | None:
@@ -199,25 +193,12 @@ def my_vpn_pending_keyboard() -> InlineKeyboardMarkup:
 
 
 def my_vpn_ready_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            _platform_row("Android", ANDROID_URL, "iOS", IOS_URL),
-            _platform_row("Windows", WINDOWS_URL, "Linux", LINUX_URL),
-            [_callback_button("Продлить подписку", "ui2:t")],
-            [_callback_button("Назад", "ui2:b:h")],
-        ]
-    )
-
-
-def instructions_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            _platform_row("Android", ANDROID_URL, "iOS", IOS_URL),
-            _platform_row("Windows", WINDOWS_URL, "Linux", LINUX_URL),
-            [_callback_button("Мой VPN", "ui2:v")],
-            [_callback_button("Назад", "ui2:b:h")],
-        ]
-    )
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_callback_button("Показать QR-код", "ui2:qr")],
+        [_callback_button("Как подключиться", "ui2:i"), _callback_button("Не получается", "ui2:issue")],
+        [_callback_button("Продлить подписку", "ui2:t")],
+        [_callback_button("Моя подписка", "ui2:sub"), _callback_button("Домой", "ui2:h")],
+    ])
 
 
 def help_keyboard() -> InlineKeyboardMarkup:
@@ -225,6 +206,7 @@ def help_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [_callback_button("История заказов", "ui2:orders")],
             [_callback_button("Мой VPN", "ui2:v")],
+            [_callback_button("Проблема подключения", "ui2:issue")],
             [_callback_button("Инструкции", "ui2:i")],
             [_callback_button("Назад", "ui2:b:h")],
         ]
@@ -252,18 +234,6 @@ def _back_and_home_row(back_route_code: str) -> list[InlineKeyboardButton]:
     return [
         _callback_button("Назад", f"ui2:b:{back_route_code}"),
         _callback_button("Главное меню", "ui2:h"),
-    ]
-
-
-def _platform_row(
-    first_label: str,
-    first_url: str,
-    second_label: str,
-    second_url: str,
-) -> list[InlineKeyboardButton]:
-    return [
-        InlineKeyboardButton(text=first_label, url=first_url),
-        InlineKeyboardButton(text=second_label, url=second_url),
     ]
 
 

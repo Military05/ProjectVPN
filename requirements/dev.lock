@@ -1339,7 +1339,9 @@ pluggy==1.6.0 \
 prometheus-client==0.26.0 \
     --hash=sha256:04a91bcf94e2cf74a44a1a874d651a2e853ed354b6e822f3b7487751465d5c2b \
     --hash=sha256:fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6
-    # via prometheus-fastapi-instrumentator
+    # via
+    #   prometheus-fastapi-instrumentator
+    #   vless-shopbot (pyproject.toml)
 prometheus-fastapi-instrumentator==7.1.0 \
     --hash=sha256:978130f3c0bb7b8ebcc90d35516a6fe13e02d2eb358c8f83887cdef7020c31e9 \
     --hash=sha256:be7cd61eeea4e5912aeccb4261c6631b3f227d8924542d79eaf5af3f439cbe5e
@@ -1738,6 +1740,10 @@ requests==2.34.2 \
     # via
     #   docker
     #   opentelemetry-exporter-otlp-proto-http
+segno==1.6.6 \
+    --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7 \
+    --hash=sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3
+    # via vless-shopbot (pyproject.toml)
 sentry-sdk==2.69.1 \
     --hash=sha256:2d2556d9a14db548982b914cbed2a2dc07b6e55d941a620752f89a2afccfd78d \
     --hash=sha256:f9284b417540b0784b994fa021eb6f1e30ae1cce593d83541274d03c93966eff

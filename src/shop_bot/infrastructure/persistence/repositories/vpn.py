@@ -151,6 +151,7 @@ class VpnRepository:
                 subscription_periods.c.starts_at <= now,
                 subscription_periods.c.expires_at > now,
                 vpn_configurations.c.status == "active",
+                vpn_configurations.c.desired_state == "active",
             )
             .order_by(vpn_configurations.c.created_at.desc())
             .limit(1)

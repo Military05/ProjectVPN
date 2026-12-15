@@ -15,6 +15,33 @@ class AuditRepository:
     def __init__(self, connection: AsyncConnection) -> None:
         self.connection = connection
 
+    async def support(self, order_id: int) -> dict[str, Any]:
+        a = audit_events.c
+        event = (await self.connection.execute(
+            select(a.audit_event_id, a.payload).where(
+                a.aggregate_type == AuditAggregateType.PAYMENT_ORDER.value, a.aggregate_id == order_id,
+                a.event_name == AuditEventName.PILOT_SUPPORT.value,
+            ).order_by(a.audit_event_id.desc()).limit(1)
+        )).mappings().one_or_none()
+        if event is None:
+            return {"revision": 0, "status": "none"}
+        return {**event["payload"], "revision": event["audit_event_id"]}
+
+    async def support_queue(self) -> list[dict[str, Any]]:
+        a = audit_events.c
+        latest = select(
+            a.aggregate_id.label("order_id"), a.created_at.label("updated_at"),
+            a.payload["status"].as_string().label("status"),
+        ).where(
+            a.aggregate_type == AuditAggregateType.PAYMENT_ORDER.value,
+            a.event_name == AuditEventName.PILOT_SUPPORT.value,
+        ).distinct(a.aggregate_id).order_by(a.aggregate_id, a.audit_event_id.desc()).subquery()
+        rows = (await self.connection.execute(
+            select(latest).where(latest.c.status.in_(("opened", "answered")))
+            .order_by(latest.c.updated_at, latest.c.order_id).limit(100)
+        )).mappings()
+        return [dict(row) for row in rows]
+
     async def pilot(self, *, update: bool = False) -> dict[str, Any]:
         # New invoices may proceed together. A stop waits for existing claims
         # and commits before any later buyer can read the previous decision.

@@ -45,7 +45,11 @@ class Browser:
         history = self.get("orders", telegram_id=self.uid)["orders"]
         periods = self.get("periods", telegram_id=self.uid)["periods"]
         profile = dashboard["vpn_configuration"]
-        return dict(plan=self.terms(), subscription=dashboard["subscription"],
+        ticket = None
+        if history:
+            number = history[0]["payment_order_id"]
+            ticket = self.post(f"orders/{number}/check", request_id=f"view-{number}").get("ticket")
+        return dict(plan=self.terms(), subscription=dashboard["subscription"], ticket=ticket,
                     profile=profile["status"] if profile else None,
                     orders=[{k: row[k] for k in ("payment_order_id", "state", "issuance", "amount_minor",
                                                  "currency", "created_at")} for row in history],
@@ -62,11 +66,12 @@ class Browser:
                                 confirmed_offer=plan["tag"], idempotency_key="web-" + key,
                                 name_or_nick="Участник беты")
             return {"order": invoice["payment_order_id"]}
-        if data.get("action") == "confirm":
+        if data.get("action") in ("confirm", "support"):
             number = data["order"]
             if type(number) is not int or not 0 < number < 2**63:
                 raise ValueError
-            return self.post(f"orders/{number}/simulate", request_id=f"beta-{number}")
+            route = "simulate" if data["action"] == "confirm" else "support"
+            return self.post(f"orders/{number}/{route}", request_id=f"beta-{number}")
         raise ValueError
 
 

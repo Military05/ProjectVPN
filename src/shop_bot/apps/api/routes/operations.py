@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from shop_bot.core.security import require_admin_token
 from shop_bot.core.telemetry import private_file
@@ -35,11 +36,44 @@ _TABLE = """
 """
 
 
+_ACKS = """
+    CREATE TABLE IF NOT EXISTS operational_acknowledgements (
+        name TEXT PRIMARY KEY, started REAL NOT NULL, actor TEXT NOT NULL, taken REAL NOT NULL
+    )
+"""
+
+
+class AcknowledgeAlert(BaseModel, extra="forbid", str_strip_whitespace=True):
+    started: float = Field(gt=0, allow_inf_nan=False)
+    operator: str = Field(min_length=1, max_length=80)
+
+
+def _acknowledge(path: Path, name: str, action: AcknowledgeAlert) -> bool:
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        return False
+    with contextlib.closing(sqlite3.connect(path, timeout=1)) as db, db:
+        db.execute(_ACKS)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT started,ended FROM operational_alerts WHERE name=?", (name,)).fetchone()
+        if row != (action.started, None):
+            return False
+        previous = db.execute("SELECT actor FROM operational_acknowledgements WHERE name=? AND started=?",
+                              (name, action.started)).fetchone()
+        if previous:
+            return previous[0] == action.operator
+        now = time.time()
+        db.execute("INSERT OR REPLACE INTO operational_acknowledgements VALUES (?,?,?,?)",
+                   (name, action.started, action.operator, now))
+        db.execute("UPDATE operational_alerts SET updated=? WHERE name=?", (now, name))
+        return True
+
+
 def _apply(path: Path, events: list[tuple[str, float, float | None]], days: int) -> int:
     private_file(path)
     now = time.time()
     with contextlib.closing(sqlite3.connect(path, timeout=1)) as db, db:
         db.execute(_TABLE)
+        db.execute(_ACKS)
         db.execute("DELETE FROM operational_alerts WHERE ended IS NOT NULL AND updated < ?", (now - days * 86400,))
         before = db.total_changes
         db.executemany("""
@@ -48,7 +82,12 @@ def _apply(path: Path, events: list[tuple[str, float, float | None]], days: int)
              WHERE excluded.started > operational_alerts.started OR
                (excluded.started=operational_alerts.started AND operational_alerts.ended IS NULL AND excluded.ended IS NOT NULL)
         """, [(name, start, end, now) for name, start, end in events])
-        return db.total_changes - before
+        changed = db.total_changes - before
+        db.execute("""DELETE FROM operational_acknowledgements
+                      WHERE NOT EXISTS (SELECT 1 FROM operational_alerts a
+                          WHERE a.name=operational_acknowledgements.name
+                            AND a.started=operational_acknowledgements.started)""")
+        return changed
 
 
 def _read(path: Path, days: int) -> list[dict[str, Any]]:
@@ -57,12 +96,18 @@ def _read(path: Path, days: int) -> list[dict[str, Any]]:
     with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operational_alerts'").fetchone():
             return []
+        owners = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='operational_acknowledgements'").fetchone():
+            owners = {(n, s): {"operator": op, "taken": at} for n, s, op, at in db.execute(
+                "SELECT name,started,actor,taken FROM operational_acknowledgements"
+            )}
         rows = db.execute("""
             SELECT name,started,ended,updated FROM operational_alerts
              WHERE ended IS NULL OR updated>=? ORDER BY ended IS NOT NULL,updated DESC
         """, (time.time() - days * 86400,)).fetchall()
     return [
         {"name": name, "started": start, "ended": end, "updated": updated,
+         "acknowledgement": owners.get((name, start)),
          "status": "resolved" if end else "firing", "dashboard": "pv-" + ALERTS[name][0],
          "title": ALERTS[name][1], "action": ALERTS[name][2]}
         for name, start, end, updated in rows if name in ALERTS
@@ -113,6 +158,20 @@ async def receive_alerts(request: Request, authorization: str = Header(default="
     except (OSError, sqlite3.Error, ValueError):
         raise HTTPException(503, "Alert store unavailable") from None
     return {"updated": changed}
+
+
+@router.post("/admin/operations/alerts/{name}/acknowledge", dependencies=[Depends(require_admin_token)])
+async def acknowledge_alert(name: str, action: AcknowledgeAlert, request: Request) -> dict[str, bool]:
+    settings = request.app.state.settings
+    if name not in ALERTS or not settings.ops_enabled or not settings.ops_alert_token_file or not settings.ops_log_path:
+        raise HTTPException(404, "Alert not available")
+    try:
+        taken = await asyncio.to_thread(_acknowledge, Path(settings.ops_log_path), name, action)
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Alert store unavailable") from None
+    if not taken:
+        raise HTTPException(409, "Alert changed or was already acknowledged")
+    return {"acknowledged": True}
 
 
 @router.get("/admin/operations/alerts", dependencies=[Depends(require_admin_token)])

@@ -16,6 +16,15 @@ class CapacityAction(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+class PilotReply(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    action: Literal["answer", "close"]
+    revision: int = Field(strict=True, gt=0, lt=2**63)
+    operator: str = Field(min_length=1, max_length=80)
+    answer: Literal["review", "profile", "refund", "contact"] | None = None
+
+
 class PilotAction(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

@@ -12,7 +12,7 @@ from shop_bot.core.security import require_admin_token
 from shop_bot.core.telemetry import history
 from shop_bot.schemas.admin import (
     CreateServerEndpointRequest, CreateServerRequest, CreateTariffRequest, ExpiryActionRequest,
-    PaymentCaseAction, PilotAction, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
+    PaymentCaseAction, PilotAction, PilotReply, RecordRefundRequest, RefundLookupRequest, CapacitySales, CapacityCompensation,
 )
 from shop_bot.schemas.bot import TariffResponse
 
@@ -134,6 +134,19 @@ async def list_vpn_configurations(
     rows = await container.applications.admin.list_vpn_configurations(limit=limit + 1, offset=offset)
     set_pagination_headers(response, limit=limit, offset=offset, has_more=len(rows) > limit)
     return rows[:limit]
+
+
+@router.get("/pilot/requests")
+async def support_queue(container: ServiceContainer = Depends(get_container)) -> list[dict[str, Any]]:
+    return await container.applications.check_order.queue()
+
+
+@router.post("/payment-orders/{payment_order_id}/support")
+async def respond_to_order(
+    payload: PilotReply, payment_order_id: int = Path(gt=0, lt=2**63),
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.applications.check_order.respond(payment_order_id, **payload.model_dump())
 
 
 @router.get("/payment-orders/{payment_order_id}")

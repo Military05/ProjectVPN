@@ -224,6 +224,7 @@ def _build_application_services(
         check_order=CheckOrder(
             uow_factory=uow_factory, job_queue=job_queue, clock=utcnow,
             enabled=settings.payment_reconciliation_enabled, support_username=settings.bot_support_username,
+            pilot=settings.closed_beta_enabled,
         ),
         reconcile_payments=ReconcilePayments(
             uow_factory=uow_factory, create=create_payment, job_queue=job_queue, clock=utcnow,

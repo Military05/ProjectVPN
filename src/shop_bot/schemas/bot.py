@@ -175,7 +175,13 @@ class BotCheckOrderRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")
 
 
+class PilotTicket(BaseModel):
+    status: Literal["none", "opened", "answered", "closed"]
+    reply: str | None = None
+
+
 class BotOrderStatus(BaseModel):
+    ticket: PilotTicket | None = None
     tariff_name: str | None = None
     period_days: int | None = None
     payment_order_id: int

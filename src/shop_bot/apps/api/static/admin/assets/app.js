@@ -35,6 +35,7 @@
     ["reports", "/admin/payment-reports"],
     ["capacity", "/admin/capacity"],
     ["runtime", "/admin/runtime"],
+    ["requests", "/admin/pilot/requests"],
     ["messages", "/admin/notifications"],
     ["opsAlerts", "/admin/operations/alerts"],
     ["nodes", "/admin/nodes"],
@@ -390,6 +391,7 @@
       markPaid: () => markPaymentPaid(Number(id)),
       financeDetail: () => openFinanceCase(Number(id)),
       pilotAction: () => openPilotAction(),
+      takeAlert: () => takeAlert(id, Number(secondaryId)),
       capacitySales: () => openCapacityAction(Number(id)),
       compensate: () => openCapacityAction(null),
       recordRefund: () => openRefundForm(Number(id)),
@@ -499,6 +501,30 @@
     }
   }
 
+  function takeAlert(name, started) {
+    const item = state.data.opsAlerts?.alerts?.find(row => row.name === name && row.started === started);
+    if (!item || item.status !== "firing" || item.acknowledgement) return;
+    openDialog({
+      title: "Принять тревогу", subtitle: item.title,
+      body: `<form id="take-alert" class="stack">${operatorField()}<p>${escapeHtml(item.action)}</p></form>`,
+      footer: `<button type="button" class="btn btn-ghost" data-dialog-close>Отмена</button>
+               <button type="submit" class="btn btn-primary" form="take-alert">Взять в работу</button>`,
+      onMount: (root) => {
+        const form = $("#take-alert", root);
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          const body = { ...getFormPayload(form), started };
+          await submitDialogForm(form, async () => {
+            await apiRequest(`/admin/operations/alerts/${encodeURIComponent(name)}/acknowledge`,
+              { method: "POST", body: JSON.stringify(body) });
+            state.financeOperator = body.operator;
+            await refreshAfterMutation("Тревога принята", item.title);
+          });
+        });
+      },
+    });
+  }
+
   function renderDutyIncidents() {
     const data = state.data.opsAlerts;
     if (state.errors.opsAlerts) return alertBox("warning", "Оповещения недоступны", "Проверьте связь с журналом дежурного.");
@@ -512,7 +538,11 @@
         return `<div class="card stack-sm">${alertBox(active ? "warning" : "info",
           `${active ? "Тревога" : "Восстановлено"} · ${item.title}`,
           `${when} · ${active ? item.action : "Показатели вернулись в норму."}`)}
-          <div class="actions">${chart}</div></div>`;
+          <div class="actions">${chart}
+            ${item.acknowledgement ? `<span class="muted">Дежурный · ${escapeHtml(item.acknowledgement.operator)}</span>` :
+            active ? `<button type="button" class="btn btn-primary btn-sm" data-action="takeAlert"
+              data-id="${escapeAttr(item.name)}" data-secondary-id="${Number(item.started)}">Взять в работу</button>` : ""}
+          </div></div>`;
       }).join("")
     }</section>`;
   }
@@ -904,6 +934,52 @@
     </article>`;
   }
 
+  function pilotSupportForm(ticket) {
+    if (!ticket || ticket.status === "none") return "";
+    const summary = ticket.reply ? alertBox("info", "Последний ответ", ticket.reply) : "";
+    if (ticket.status === "closed") return `<article class="card"><strong>Обращение закрыто</strong>${summary}</article>`;
+    const actions = [
+      ["review", "Платёж проверяется, повторять оплату не нужно"],
+      ["profile", "Открыть «Мой VPN» и обновить профиль"],
+      ["refund", "Проверить сумму возврата в истории заказов"],
+      ["contact", "Связаться с сотрудником по номеру заказа"],
+    ];
+    return `<form id="pilot-support" class="card stack-sm">
+      <strong>Обращение по заказу</strong>${summary}
+      ${operatorField()}${selectField("answer", "Ответ в карточке покупателя", actions)}
+      <p class="muted">Ответ появится при следующем открытии заказа. Оплата и доступ не изменятся.</p>
+      <div class="actions"><button type="submit" class="btn btn-primary" value="answer">Ответить</button>
+        ${ticket.status === "answered" ? '<button type="submit" value="close" class="btn btn-secondary">Закрыть обращение</button>' : ""}
+      </div></form>`;
+  }
+
+  function bindPilotSupport(root, id, ticket) {
+    const form = $("#pilot-support", root);
+    if (!form) return;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const action = event.submitter?.value || "answer";
+      const fields = getFormPayload(form);
+      const body = { action, revision: ticket.revision, operator: fields.operator };
+      if (action === "answer") body.answer = fields.answer;
+      await submitDialogForm(form, async () => {
+        await apiRequest(`/admin/payment-orders/${id}/support`, { method:"POST", body:JSON.stringify(body) });
+        state.financeOperator = body.operator;
+        await refreshAfterMutation(action === "answer" ? "Ответ сохранён" : "Обращение закрыто", `Заказ №${id}`);
+      });
+    });
+  }
+
+  function pilotRequests() {
+    if (!state.data.runtime?.closed_beta) return "";
+    if (state.errors.requests) return alertBox("warning", "Не удалось получить обращения", "Обновите список заказов.");
+    const requests = data("requests");
+    if (!requests.length) return "";
+    return `<article class="card stack-sm"><h2 class="card-title">Вопросы по заказам · ${requests.length}</h2>
+      <div class="actions">${requests.map(row => `<button type="button" class="btn btn-secondary btn-sm"
+        data-action="orderOperations" data-id="${Number(row.order_id)}">№${Number(row.order_id)} · ${row.status === "answered" ? "Ответили" : "Ждёт ответа"}</button>`).join("")}</div></article>`;
+  }
+
   let orderLookup = 0;
   async function openOrderOperations(id) {
     const token = state.token;
@@ -942,9 +1018,10 @@
       openDialog({
         title: `Заказ №${id}`,
         subtitle: "Статус для клиента и путь заказа",
-        body: `<div class="stack">${supportOrderSummary(order)}${rows.length
+        body: `<div class="stack">${supportOrderSummary(order)}${pilotSupportForm(order.ticket)}${rows.length
           ? `<h3>Последние события за ${Number(result.retention_days)} дн.</h3>${rows.join("")}`
           : alertBox("info", "Путь заказа", missing)}</div>`,
+        onMount: root => bindPilotSupport(root, id, order.ticket),
         footer: `<button type="button" class="btn btn-primary" data-dialog-close>Закрыть</button>`,
       });
     } catch (error) {
@@ -977,6 +1054,20 @@
           pilotReasons[runtime.pilot.cause] || "Обновлены настройки продаж.");
         if (["dashboard", "capacity"].includes(state.route) && !$("#modal-root").innerHTML.trim()) renderRoute();
       }
+      if (runtime?.closed_beta) {
+        const queue = await apiRequest("/admin/pilot/requests").catch(() => null);
+        if (state.token !== token) return;
+        if (Array.isArray(queue)) {
+          const previous = data("requests");
+          const fresh = queue.find(item => item.status === "opened" && !previous.some(old => old.order_id === item.order_id));
+          state.data.requests = queue;
+          delete state.errors.requests;
+          if (fresh) showToast("info", "Вопрос по заказу", `Откройте заказ №${fresh.order_id} в разделе «Платежи».`);
+          if (state.route === "payments" && !$("#modal-root").innerHTML.trim() && JSON.stringify(previous) !== JSON.stringify(queue)) {
+            renderRoute();
+          }
+        }
+      }
       const summary = await apiRequest("/admin/payment-reports");
       const alerts = await apiRequest("/admin/operations/alerts").catch(() => null);
       if (state.token === token && alerts?.enabled) {
@@ -987,7 +1078,9 @@
         if (changed.length) {
           const incident = changed[0];
           const open = incident.status === "firing";
-          showToast(open ? "warning" : "info", open ? "Новая тревога" : "Восстановлено", incident.title);
+          const taken = open && incident.acknowledgement;
+          showToast(open && !taken ? "warning" : "info",
+            taken ? "Тревога принята" : open ? "Новая тревога" : "Восстановлено", incident.title);
           if (state.route === "dashboard" && !$("#modal-root").innerHTML.trim()) renderRoute();
         }
       } else if (state.token === token && !alerts) {
@@ -1465,6 +1558,7 @@
         actions: `<button class="btn btn-primary" type="button" data-action="findOrder">Найти заказ</button>
           <button class="btn btn-secondary" type="button" data-action="reconcile">Сверить подписки</button>`,
       })}
+      ${pilotRequests()}
       ${filterBar("payments", { placeholder: "Поиск по заказу, пользователю, провайдеру", statusOptions: statusOptions(["all", "created", "pending", "paid", "failed", "cancelled"]) })}
       ${renderTable({
         route: "payments",

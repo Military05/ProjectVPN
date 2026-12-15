@@ -31,6 +31,8 @@ button:disabled{opacity:.62;cursor:default}
 .record small{display:block;color:#637777;font-size:13px;line-height:1.45;margin-top:4px}
 .record span{font-size:13px;color:#1b6453;text-align:right;font-weight:600}
 .empty{padding:34px 0 12px}
+.support{margin-top:16px;padding-top:12px;border-top:1px solid #e8eeed}
+.support p{font-size:14px}
 #periodCard{margin-top:20px}
 #notice{background:#fdf0cd;padding:16px;margin-bottom:16px;border-radius:12px;color:#6b490a}
 footer{padding:26px 0;font-size:13px}

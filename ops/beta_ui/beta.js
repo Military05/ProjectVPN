@@ -43,8 +43,16 @@ function row(parent, title, caption, status) {
   line.append(left, right);
   $(parent).append(line);
 }
-function display({plan, profile, orders, periods, subscription}) {
+function display({plan, profile, orders, periods, subscription, ticket}) {
   const latest = orders[0];
+  $("support").hidden = !ticket;
+  if (latest && ticket) {
+    const titles = {none:"Вопрос по заказу", opened:"Передан дежурному", answered:"Ответ дежурного", closed:"Обращение закрыто"};
+    $("reply").textContent = titles[ticket.status] + " №" + latest.payment_order_id +
+      (ticket.reply ? " · " + ticket.reply : ticket.status === "opened" ? ". Нажмите «Обновить», чтобы увидеть ответ." : "");
+    $("ask").hidden = ticket.status !== "none";
+    $("ask").onclick = () => refresh({action:"support", order:latest.payment_order_id});
+  }
   const pending = orders.find(item => ["pending","unavailable"].includes(item.state));
   const active = profile === "active" && subscription;
   const paid = periods.filter(p => p.is_paid);

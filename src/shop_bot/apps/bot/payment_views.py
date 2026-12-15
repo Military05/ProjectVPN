@@ -120,6 +120,18 @@ def order_view(order: BotOrderStatus) -> tuple[str, InlineKeyboardMarkup]:
         lines.append(f"Запрос принят · {_time(order.requested_at)}")
     if order.state in {"pending", "checking", "unavailable"} or order.issuance in {"preparing", "paid_waiting", "refund_requested"}:
         rows.append([_callback_button("Обновить статус", f"ui2:check:{order.payment_order_id}")])
+    ticket = order.ticket
+    if ticket:
+        if ticket.status == "none":
+            rows.append([_callback_button("Передать номер дежурному", f"ui2:ask:{order.payment_order_id}")])
+        else:
+            title = {"opened": "Запрос передан дежурному. Ответ появится здесь.",
+                     "answered": "Ответ дежурного", "closed": "Обращение закрыто"}[ticket.status]
+            lines.extend(["", f"<b>{title}</b>"])
+            if ticket.reply:
+                lines.append(escape(ticket.reply))
+            if ticket.status != "closed" and not rows:
+                rows.append([_callback_button("Проверить ответ", f"ui2:check:{order.payment_order_id}")])
     contact = support_button(order.support_username, order.payment_order_id)
     if (order.state in {"disputed", "unavailable", "refunded"} or order.refunded_minor
             or order.issuance in {"preparing", "paid_waiting", "refund_requested", "plan_review"}):

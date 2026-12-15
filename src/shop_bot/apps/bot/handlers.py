@@ -254,6 +254,7 @@ class TelegramBotController:
         router.callback_query.register(self.message_settings, F.data.startswith("ui2:msg:"))
         if getattr(self._backend, "beta_simulation", False) is True:
             router.callback_query.register(self.payment_callback, F.data.startswith("ui2:simulate:"))
+        router.callback_query.register(self.payment_callback, F.data.startswith("ui2:ask:"))
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:check:"))
         router.callback_query.register(self.payment_callback, F.data == "ui2:orders")
         router.callback_query.register(self.payment_callback, F.data.startswith("ui2:orders:"))
@@ -710,13 +711,13 @@ class TelegramBotController:
         raw = parts[2] if len(parts) == 3 else ""
         simulate = parts[:2] == ["ui2", "simulate"] and getattr(self._backend, "beta_simulation", False) is True
         if parts != ["ui2", "orders"] and (
-            len(parts) != 3 or (not simulate and parts[:2] not in (["ui2", "check"], ["ui2", "orders"]))
+            len(parts) != 3 or (not simulate and parts[:2] not in (["ui2", "check"], ["ui2", "orders"], ["ui2", "ask"]))
             or not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63
         ):
             await self._render_stale_callback(callback)
             return
         number = int(raw) if raw else None
-        order_id = number if simulate or parts[1] == "check" else None
+        order_id = number if simulate or parts[1] in {"check", "ask"} else None
         target = await self._presenter.render_callback(
             callback, "Проверяю оплату…" if order_id else "Загружаю заказы…",
             preserve_source=_is_artifact_source(callback),
@@ -729,6 +730,8 @@ class TelegramBotController:
                 body = f"Тестовая оплата №{order_id} принята. Списаний нет. Проверить выдачу можно через несколько секунд."
                 keyboard = payment_dev_local_keyboard(order_id)
             elif order_id:
+                if parts[1] == "ask":
+                    await self._backend.request_support(callback.from_user.id, order_id, callback.id)
                 result = await self._backend.check_order(
                     telegram_id=callback.from_user.id, order_id=order_id, request_id=callback.id,
                 )

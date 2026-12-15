@@ -25,6 +25,12 @@ class BackendApiClient:
     def beta_simulation(self) -> bool:
         return self._settings.beta_simulation
 
+    async def request_support(self, telegram_id: int, order_id: int, request_id: str) -> None:
+        response = await self._client.post(
+            f"/bot/orders/{order_id}/support", json={"telegram_id": telegram_id, "request_id": request_id},
+        )
+        response.raise_for_status()
+
     async def simulate_payment(self, telegram_id: int, order_id: int, request_id: str) -> None:
         response = await self._client.post(
             f"/bot/orders/{order_id}/simulate", json={"telegram_id": telegram_id, "request_id": request_id},

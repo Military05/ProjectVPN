@@ -9,7 +9,20 @@ from uuid import NAMESPACE_URL, uuid5
 from shop_bot.application.delivery import notify_committed
 from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
-from shop_bot.core.exceptions import NotFoundError
+from shop_bot.core.exceptions import ConflictError, NotFoundError
+from shop_bot.domain.audit import AuditAggregateType, AuditEventName
+
+
+ANSWERS = {
+    "review": "Сотрудник проверяет платёж. Не оплачивайте заказ повторно.",
+    "profile": "Откройте «Мой VPN» и обновите данные профиля. При ошибке сообщите номер заказа.",
+    "refund": "Откройте историю заказов и проверьте сумму возврата. Срок зачисления уточните в банке.",
+    "contact": "Для проверки напишите сотруднику и укажите номер заказа. Ключ и реквизиты отправлять не нужно.",
+}
+
+
+def _public_ticket(ticket: Mapping[str, Any]) -> dict[str, Any]:
+    return {"status": ticket["status"], "reply": ANSWERS.get(ticket.get("answer"))}
 
 
 @dataclass(slots=True)
@@ -19,6 +32,7 @@ class CheckOrder:
     clock: Callable[[], datetime]
     enabled: bool
     support_username: str | None
+    pilot: bool = False
 
     async def execute(self, *, telegram_id: int, order_id: int, request_id: str) -> dict[str, Any]:
         queued = False
@@ -36,9 +50,57 @@ class CheckOrder:
                 # Re-read after the lock. A worker or another callback may have won the race.
                 row = (await uow.checks.for_owner(owner["user_id"], order_id=order_id))[0]
             result = self._view(row, now)
+            if self.pilot:
+                result["ticket"] = _public_ticket(await uow.audit.support(order_id))
         if queued:
             await notify_committed(self.job_queue, JobName.RECONCILE_PAYMENTS, order_id)
         return result
+
+    async def ask(self, *, telegram_id: int, order_id: int) -> dict[str, Any]:
+        if not self.pilot:
+            raise NotFoundError("Pilot unavailable")
+        async with self.uow_factory() as uow:
+            owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+            order = await uow.payments.get_order(order_id, for_update=True)
+            if not owner or not order or order["user_id"] != owner["user_id"]:
+                raise NotFoundError("Order not found")
+            ticket = await uow.audit.support(order_id)
+            if ticket["status"] == "none":
+                ticket = {"status": "opened"}
+                await uow.audit.append(
+                    event_name=AuditEventName.PILOT_SUPPORT, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
+                    aggregate_id=order_id, payload=ticket, created_at=self.clock(),
+                )
+            return _public_ticket(ticket)
+
+    async def queue(self) -> list[dict[str, Any]]:
+        if not self.pilot:
+            return []
+        async with self.uow_factory() as uow:
+            return await uow.audit.support_queue()
+
+    async def respond(
+        self, order_id: int, *, revision: int, operator: str, action: str, answer: str | None,
+    ) -> dict[str, Any]:
+        if not self.pilot:
+            raise NotFoundError("Pilot unavailable")
+        async with self.uow_factory() as uow:
+            if not await uow.payments.get_order(order_id, for_update=True):
+                raise NotFoundError("Order not found")
+            ticket = await uow.audit.support(order_id)
+            if ticket["revision"] != revision:
+                raise ConflictError("Refresh the support request")
+            if action == "answer" and ticket["status"] in ("opened", "answered") and answer in ANSWERS:
+                updated = {"status": "answered", "answer": answer, "operator": operator}
+            elif action == "close" and ticket["status"] == "answered":
+                updated = {"status": "closed", "answer": ticket["answer"], "operator": operator}
+            else:
+                raise ConflictError("An answer is required before closing a request")
+            new_id = await uow.audit.append(
+                event_name=AuditEventName.PILOT_SUPPORT, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
+                aggregate_id=order_id, payload=updated, created_at=self.clock(),
+            )
+            return {**_public_ticket(updated), "revision": new_id}
 
     async def for_support(self, order_id: int) -> dict[str, Any]:
         """Read the same customer status without requesting a provider check."""
@@ -48,10 +110,14 @@ class CheckOrder:
             if not rows:
                 raise NotFoundError("Order not found")
             status = self._view(rows[0], self.clock())
-            return {key: status[key] for key in (
+            data = {key: status[key] for key in (
                 "payment_order_id", "state", "issuance", "created_at", "amount_minor", "currency",
                 "refunded_minor", "starts_at", "last_checked_at", "waiting_since",
             )}
+            if self.pilot:
+                ticket = await uow.audit.support(order_id)
+                data["ticket"] = {**_public_ticket(ticket), "revision": ticket["revision"]}
+            return data
 
     async def history(self, *, telegram_id: int, before: int | None = None) -> dict[str, Any]:
         async with self.uow_factory() as uow:

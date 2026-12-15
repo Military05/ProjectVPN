@@ -192,11 +192,13 @@ class Lab:
             yield self
 
     @contextlib.contextmanager
-    def service(self, mode: str, *, root: Path = ROOT, label: str | None = None, **overrides):
+    def service(self, mode: str, *, root: Path = ROOT, label: str | None = None,
+                command: list | None = None, **overrides):
         label = label or mode
         env = dict(self.env, SERVICE_MODE=mode, PYTHONPATH=str(root / "src"))
         env.update(overrides)
-        with process(self.folder, label, [sys.executable, "-m", "shop_bot"], env, 90) as proc:
+        command = command or [sys.executable, "-m", "shop_bot"]
+        with process(self.folder, label, command, env, 90) as proc:
             self.children[label] = proc
             try:
                 if mode == "api":

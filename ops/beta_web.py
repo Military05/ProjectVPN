@@ -125,7 +125,7 @@ def serve(view: Browser):
                 self.respond(exc.response.status_code, {})
             except (TypeError, KeyError, ValueError):
                 self.respond(400, {})
-            except (httpx.HTTPError, IndexError):
+            except (httpx.HTTPError, IndexError, OSError, RuntimeError):
                 self.respond(503, {})
 
         do_GET = do_POST = handle_request

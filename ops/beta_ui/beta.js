@@ -15,7 +15,14 @@ const labels = {
   ended:"Период завершён", paid_waiting:"Ожидает места", refund_requested:"Запрошен возврат",
   plan_review:"Проверка условий"
 };
-let intent, busy = false, timer, waitingFor = null, attempts = 0;
+let intent, busy = false, timer, waitingFor = null, refunding = null, attempts = 0;
+let verifyRevocation = false, revocationRetry = 0;
+const probeLabels = {
+  connected:"Подключение работает. Xray доставил контрольный ответ через профиль.",
+  denied:"Доступ закрыт. Контрольный профиль продолжает работать.",
+  absent:"Учебный профиль ещё не выдавался.",
+  unavailable:"Проверка не завершена. Контрольный профиль тоже недоступен."
+};
 function notice(message = "") {
   $("notice").textContent = message;
   $("notice").hidden = !message;
@@ -43,7 +50,7 @@ function row(parent, title, caption, status) {
   line.append(left, right);
   $(parent).append(line);
 }
-function display({plan, profile, orders, periods, subscription, ticket}) {
+function display({plan, profile, orders, periods, subscription, ticket, loopback, can_probe}) {
   const latest = orders[0];
   $("support").hidden = !ticket;
   if (latest && ticket) {
@@ -57,12 +64,42 @@ function display({plan, profile, orders, periods, subscription, ticket}) {
   const active = profile === "active" && subscription;
   const paid = periods.filter(p => p.is_paid);
   if (waitingFor && orders.some(item => item.payment_order_id === waitingFor && item.state === "paid")) waitingFor = null;
-  const working = waitingFor || latest?.issuance === "preparing" || latest?.state === "checking";
+  if (refunding && orders.some(item => item.payment_order_id === refunding && item.state === "refunded")) refunding = null;
+  const working = waitingFor || refunding || latest?.issuance === "preparing" || latest?.state === "checking";
+  if (loopback) {
+    $("hint").textContent = "Платежи учебные. Туннель Xray соединяется только с контрольным адресом на этом Mac.";
+    $("footer").textContent = "ProjectVPN · При остановке стенда временные данные удаляются";
+    $("tunnel").hidden = false;
+    $("probe").disabled = !can_probe || !!working;
+    if (verifyRevocation && !working && can_probe) {
+      if (active) {
+        $("probeResult").textContent = "Предыдущий оплаченный период сохранён. Проверьте подключение.";
+        verifyRevocation = false;
+      } else {
+        $("probeResult").textContent = "Проверяем отзыв доступа на узле…";
+        timer = setTimeout(() => refresh({action:"probe"}), 1000);
+      }
+    }
+    if (can_probe && !$("probeResult").dataset.checked) {
+      $("probeResult").textContent = active ? "Отправьте контрольный запрос через выданный профиль." :
+        "Проверьте, остался ли доступ у выданного профиля.";
+    }
+    const refundable = orders.find(item => item.state === "paid");
+    $("refund").hidden = !refundable || !!working || !!pending;
+    if (refundable) {
+      $("refund").textContent = "Вернуть тестовый платёж №" + refundable.payment_order_id;
+      $("refund").onclick = () => {
+        if (window.confirm("Вернуть тестовый платёж №" + refundable.payment_order_id +
+            "? Доступ за этот период будет отозван.")) refresh({action:"refund", order:refundable.payment_order_id});
+      };
+    }
+  }
   $("status").textContent = working ? "Обновляем подписку" : pending ? "Заказ №" + pending.payment_order_id :
-    active ? "Подписка активна" : "Подписка не оформлена";
+    active ? "Подписка активна" : latest?.state === "refunded" ? "Платёж возвращён" : "Подписка не оформлена";
   $("subtitle").textContent = working ? "Оплату и выдачу можно отследить в заказах." :
     pending ? "Подтвердите тестовую оплату, чтобы начислить период." :
     active ? "Доступ до " + date(subscription.access_until || subscription.expires_at) + " · Учебный профиль" :
+    latest?.state === "refunded" ? "Оплаченный период завершён. Можно создать новый заказ." :
     "Создайте первый заказ и проверьте, как выдаётся профиль.";
   $("plan").textContent = pending ? "Заказ №" + pending.payment_order_id : plan.name;
   $("price").textContent = pending ? money(pending.amount_minor, pending.currency) : money(plan.amount,plan.currency);
@@ -71,12 +108,12 @@ function display({plan, profile, orders, periods, subscription, ticket}) {
     "Один учебный профиль на " + plan.days + " дней.";
   const canBuy = plan.server_id && (!latest || !["paid_waiting","refund_requested","plan_review"].includes(latest.issuance));
   intent = null;
-  if (!working && pending) {
+  if (!working && !verifyRevocation && pending) {
     intent = {action:"confirm",order:pending.payment_order_id};
-  } else if (!working && canBuy) {
+  } else if (!working && !verifyRevocation && canBuy) {
     intent = {action:"buy",tag:plan.tag};
   }
-  $("action").textContent = working ? "Обработка…" : pending ? "Подтвердить без списания" :
+  $("action").textContent = working || verifyRevocation ? "Обработка…" : pending ? "Подтвердить без списания" :
     !canBuy ? (plan.paused ? "Продажи приостановлены" : "Выдача приостановлена") :
     plan.renewal ? "Продлить на " + plan.days + " дней" : "Создать тестовый заказ";
   $("orders").replaceChildren();
@@ -100,7 +137,7 @@ function display({plan, profile, orders, periods, subscription, ticket}) {
   if (working) {
     if (++attempts <= 18) timer = setTimeout(() => refresh(), 1200);
     else {
-      waitingFor = null;
+      waitingFor = refunding = null;
       notice("Выдача задерживается. Обновите статус заказа через минуту.");
     }
   } else attempts = 0;
@@ -109,7 +146,7 @@ async function refresh(action) {
   if (busy) return;
   busy = true;
   clearTimeout(timer);
-  $("refresh").disabled = $("action").disabled = true;
+  $("refresh").disabled = $("action").disabled = $("probe").disabled = true;
   notice();
   try {
     if (action) {
@@ -117,7 +154,28 @@ async function refresh(action) {
         action.key = sessionStorage.getItem("intent") || crypto.randomUUID();
         sessionStorage.setItem("intent", action.key);
       }
+      if (action.action === "probe") $("probeResult").textContent = "Проверяем соединение…";
       const result = await request(action);
+      if (result.probe) {
+        if (result.probe === "denied" || !verifyRevocation || ++revocationRetry >= 6) {
+          if (verifyRevocation && result.probe !== "denied") {
+            notice("Отзыв ещё не подтверждён. Повторите проверку подключения.");
+          }
+          verifyRevocation = false;
+        }
+        $("probeResult").dataset.checked = "1";
+        $("probeResult").textContent = probeLabels[result.probe] || probeLabels.unavailable;
+      }
+      if (result.accepted || result.refunding) {
+        delete $("probeResult").dataset.checked;
+        $("probeResult").textContent = "Обновляем профиль…";
+      }
+      if (result.refunding) {
+        refunding = action.order;
+        revocationRetry = 0;
+        verifyRevocation = true;
+      }
+      if (result.accepted || result.order) verifyRevocation = false;
       if (result.changed) notice("Условия изменились. Проверьте предложение ещё раз.");
       if (result.accepted) waitingFor = action.order;
       sessionStorage.removeItem("intent");
@@ -136,6 +194,7 @@ async function refresh(action) {
     $("refresh").disabled = busy = false;
   }
 }
+$("probe").onclick = () => refresh({action:"probe"});
 $("refresh").onclick = () => { attempts = 0; refresh(); };
 $("action").onclick = () => { if (intent) refresh(intent); };
 refresh();

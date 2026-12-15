@@ -38,8 +38,15 @@
         <path d="m103 79 16 16 33-35" stroke="#b6ffdc" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
       </svg>
     </section>
-    <div class="hint">Учебные платежи без списаний. Профиль на этом стенде не подключает устройство к VPN.</div>
+    <div class="hint" id="hint">Учебные платежи без списаний. Профиль на этом стенде не подключает устройство к VPN.</div>
     <p id="notice" role="status" aria-live="polite" hidden></p>
+    <section class="card tunnel" id="tunnel" hidden>
+      <div>
+        <h2>Проверка Xray</h2>
+        <p id="probeResult" aria-live="polite">Проверить профиль можно после выдачи.</p>
+      </div>
+      <button id="probe" disabled>Проверить подключение</button>
+    </section>
     <div class="grid">
       <section class="card plan">
         <h2 id="plan">Подписка</h2>
@@ -50,6 +57,7 @@
       <section class="card">
         <div class="row"><h2>Заказы</h2><button class="link" id="refresh">Обновить</button></div>
         <div id="orders"></div>
+        <button class="link refund" id="refund" hidden>Вернуть тестовый платёж</button>
         <div class="support" id="support" hidden>
           <p id="reply" aria-live="polite"></p>
           <button class="link" id="ask">Передать номер дежурному</button>
@@ -58,6 +66,6 @@
     </div>
     <section class="card" id="periodCard" hidden><h2>Оплаченные периоды</h2><div id="periods"></div></section>
   </main>
-  <footer>ProjectVPN · Данные хранятся на этом компьютере</footer>
+  <footer id="footer">ProjectVPN · Данные хранятся на этом компьютере</footer>
 </body>
 </html>

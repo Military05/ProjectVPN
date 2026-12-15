@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from weakref import WeakValueDictionary
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from httpx import HTTPError, HTTPStatusError
@@ -27,6 +28,9 @@ class XuiClient:
         self.username = settings.xui_username
         self.password = settings.xui_password
         self.timeout = settings.request_timeout_seconds
+        self.staging_placeholder = (
+            settings.xui_staging_disabled_placeholder and settings.app_env == "staging" and settings.closed_beta_enabled
+        )
 
     async def _login(self, client: httpx.AsyncClient) -> None:
         response = await client.post(
@@ -198,8 +202,34 @@ class XuiClient:
             matched = [item for item in clients if item["id"].lower() == client_uuid.lower()]
             if any(item.get("enable") is not False for item in matched):
                 raise RuntimeError("XUI client remained enabled after revocation")
-            return not matched
-        return False
+            if not matched:
+                return True
+        if not self.staging_placeholder or inbound.get("protocol") != "vless":
+            return False
+        # A dedicated staging inbound may keep one expired, disabled record with no customer identity.
+        # The customer must already be disabled. Never count that alone as a completed deletion.
+        if len(clients) != 1 or clients[0]["id"] != client_uuid or clients[0].get("enable") is not False:
+            return False
+        placeholder = {"id": str(uuid4()), "email": f"projectvpn-inactive-{inbound_id}",
+                       "enable": False, "expiryTime": 1000, "flow": ""}
+        response = await session.post(
+            f"{self.base_url}/panel/api/inbounds/addClient", json=_client_payload(inbound_id, placeholder),
+        )
+        response.raise_for_status()
+        self._validated_body(response)
+        clients = _verified_clients(await self._get_inbound_with_client(session, inbound_id), inbound_id)
+        inactive = [row for row in clients if row["id"] == placeholder["id"] and row.get("enable") is False
+                    and row.get("expiryTime") == placeholder["expiryTime"] and row.get("email") == placeholder["email"]]
+        targets = [row for row in clients if row["id"] == client_uuid and row.get("enable") is False]
+        if len(inactive) != 1 or len(targets) != 1 or len(clients) != 2:
+            return False
+        response = await session.post(f"{self.base_url}/panel/api/inbounds/{inbound_id}/delClient/{client_uuid}")
+        response.raise_for_status()
+        self._validated_body(response)
+        remaining = _verified_clients(await self._get_inbound_with_client(session, inbound_id), inbound_id)
+        return (all(item["id"].lower() != client_uuid.lower() for item in remaining)
+                and any(item["id"] == placeholder["id"] and item.get("enable") is False
+                        and item.get("expiryTime") == 1000 for item in remaining))
 
     async def get_inbound(self, *, inbound_id: int) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=self.timeout) as client:

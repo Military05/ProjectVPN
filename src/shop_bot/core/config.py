@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     xui_username: str | None = None
     xui_password: str | None = None
     xui_inbound_id: int = 1
+    xui_staging_disabled_placeholder: bool = False
 
     vpn_expiry_mode: Literal["off", "report", "repair"] = "off"
     vpn_expiry_direct: bool = False
@@ -180,6 +181,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_safety(self) -> "Settings":
+        if self.xui_staging_disabled_placeholder and not (
+            self.app_env == "staging" and self.closed_beta_enabled and self.panel_mode == "xui"
+            and self.node_agent_runtime_mode == "xui"
+        ):
+            raise ValueError("A disabled placeholder is restricted to the isolated staging panel")
         if self.closed_beta_enabled != bool(self.beta_telegram_ids):
             raise ValueError("Closed beta requires an explicit, nonempty participant list and switch")
         if self.closed_beta_enabled:

@@ -103,14 +103,24 @@ def rehearse(args, archive, expected):
                     for key in ("finance", "sequences", "acl"):
                         require(info[key] == expected["extra"][key], "source_" + key)
                 applied = db.execute("SELECT count(*) FROM schema_versions").fetchone()[0]
-                require(applied == 28 and len(original) == 44, "unexpected_source_revision")
+                bridge = {"vpn_intents", "vpn_ticket_orders"}
+                present = {28: set(), 29: {"vpn_intents"}, 30: bridge}
+                require(
+                    applied in present
+                    and len(original) == 44 + len(present[applied])
+                    and original.keys() & bridge == present[applied],
+                    "unexpected_source_revision",
+                )
 
             # Only the temporary copy can reach the upgrade path.
             require(
                 pg.home.parent == work and (pg.data / "postmaster.pid").exists(),
                 "temporary_cluster",
             )
-            migrate(db, grants=True)
+            # A current archive must pass on its own merits. Re-applying grants
+            # here could mask a broken backup of the live role permissions.
+            if applied < 30:
+                migrate(db, grants=True)
             with db.transaction():
                 db.execute("SET TRANSACTION READ ONLY")
                 check_migrations(db, ROOT)
@@ -122,13 +132,18 @@ def rehearse(args, archive, expected):
                     "legacy_rows_changed",
                 )
                 require(
-                    current.keys() - original.keys() == {"vpn_intents", "vpn_ticket_orders"},
+                    current.keys() - original.keys() == bridge - present[applied],
                     "unexpected_tables",
                 )
                 require(
-                    current["vpn_intents"][0] == current["vpn_ticket_orders"][0] == 0,
+                    all(current[t][0] == 0 for t in bridge - present[applied]),
                     "unexpected_legacy_vpn_link",
                 )
+                if applied == 30:
+                    require(
+                        current == original and info_after["acl"] == info["acl"],
+                        "current_copy_changed",
+                    )
                 require(
                     info_after["sequences"] == info["sequences"]
                     and info_after["finance"] == info["finance"],
@@ -151,6 +166,8 @@ def rehearse(args, archive, expected):
         "source_tables": len(original),
         "source_migrations": applied,
         "destination_migrations": final,
+        "applied_during_rehearsal": final - applied,
+        "existing_vpn_tables_preserved": bool(present[applied]),
         "compared_to_live_snapshot": complete,
         "ledger": True,
         "sequences": len(info["sequences"]),

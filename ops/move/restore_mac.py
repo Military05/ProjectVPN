@@ -1,4 +1,4 @@
-"""Rehearse a trusted, encrypted Family 028 copy in a disposable local Mac PG17.
+"""Rehearse a trusted, encrypted Family 028–030 copy in a disposable local Mac PG17.
 
 The existing Family tools use Keychain. No server login or database URL is accepted.
 """

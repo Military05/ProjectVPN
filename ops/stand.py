@@ -196,7 +196,7 @@ def provision_panel(
                    NODE_AGENT_PUBLIC_HOST="stand.invalid", NODE_AGENT_PUBLIC_PORT=str(vpn),
                    NODE_AGENT_INBOUND_ID="1", NODE_AGENT_SECURITY="none", NODE_AGENT_FLOW="",
                    NODE_STATUS_SYNC_INTERVAL_SECONDS="5", CAPACITY_REOPEN_SECONDS="3",
-                   NODE_AGENT_STATUS_MAX_CLIENTS="4", CAPACITY_DIRECT_QUOTA="0", CAPACITY_MANAGED_NODE_IDS="[1]",
+                   NODE_AGENT_STATUS_MAX_CLIENTS=str(max(4, len(lab.participants) + 1)), CAPACITY_DIRECT_QUOTA="0", CAPACITY_MANAGED_NODE_IDS="[1]",
                    VPN_EXPIRY_MODE="repair", VPN_EXPIRY_NODE_IDS="[1]", PAYMENT_DEFAULT_PROVIDER="yookassa",
                    YOOKASSA_SHOP_ID="stand", YOOKASSA_SECRET_KEY=secrets.token_hex(32),
                    YOOKASSA_WEBHOOK_ALLOWED_NETWORKS='["127.0.0.1/32"]')
@@ -223,6 +223,8 @@ def run(args) -> None:
         require((assets / name).is_file(), "missing_stand_binaries")
     with tempfile.TemporaryDirectory(prefix="projectvpn-stand-", dir="/tmp") as work:
         users = [BROWSER_ID, BROWSER_ID + 1] if args.recovery_report else [BROWSER_ID]
+        if args.group:
+            users = list(range(BROWSER_ID, BROWSER_ID + 4))
         lab = Lab(Path(work).resolve(), args.pg_bin, args.redis_server, users)
         if args.recovery_report:
             from stand_restore import rehearse
@@ -236,6 +238,11 @@ def run(args) -> None:
             seed(lab.pg)
             print("Готовлю профиль и проверяю соединение с агентом…", flush=True)
             view = provision_panel(lab, assets, stack)
+            if args.group:
+                from stand_group import Group
+
+                print("Готовлю четыре учебных аккаунта и локальный диалог с ботом…", flush=True)
+                view = stack.enter_context(Group(view))
             with serve(view) as (server, address):
                 atomic(lab.folder / "admin.key", lab.env["ADMIN_API_TOKEN"] + "\n")
                 print(f"Управление  {lab.url}/admin-ui/\nКлюч  {lab.folder / 'admin.key'}")
@@ -258,8 +265,10 @@ if __name__ == "__main__":
     for flag in ("pg-bin", "redis-server", "assets"):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--recovery-report", type=Path,
-                        help="Run a disposable restore drill instead of opening the browser. Write a new JSON file.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--group", action="store_true", help="Four local buyer scenarios with an offline bot session")
+    mode.add_argument("--recovery-report", type=Path,
+                      help="Run a disposable restore drill instead of opening the browser. Write a new JSON file.")
 
     def interrupt(*_):
         raise KeyboardInterrupt

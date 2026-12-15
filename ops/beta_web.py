@@ -78,6 +78,7 @@ class Browser:
 @contextlib.contextmanager
 def serve(view: Browser):
     token = secrets.token_urlsafe(32)
+    files = getattr(view, "files", FILES)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -100,8 +101,8 @@ def serve(view: Browser):
         def dispatch(self):
             if self.headers.get("Host") != host or self.client_address[0] != "127.0.0.1":
                 return self.respond(403, {})
-            if self.command == "GET" and self.path in FILES:
-                name, kind = FILES[self.path]
+            if self.command == "GET" and self.path in files:
+                name, kind = files[self.path]
                 return self.respond(200, (ASSETS / name).read_bytes(), kind)
             if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + token).encode()):
                 return self.respond(403, {})

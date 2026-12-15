@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProjectVPN · Тестовая группа</title>
+  <link rel="stylesheet" href="/group.css">
+  <script src="/group.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="30" height="34" viewBox="0 0 34 38" aria-hidden="true">
+        <path d="M17 1 32 7v11c0 8-7 15-15 19C9 33 2 26 2 18V7Z" fill="#11504c"/>
+        <path d="m9 18 5 5 11-11" stroke="#adf2cf" fill="none" stroke-width="3"/>
+      </svg>ProjectVPN
+    </div>
+    <span class="pill">Закрытая бета</span>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Тестовая группа</h1>
+      <p>Выберите покупателя и пройдите его путь в боте. Все платежи учебные.</p>
+    </div>
+    <nav id="buyers" aria-label="Учебные покупатели">
+      <button data-account="0" aria-pressed="true"><span>01</span>Новый клиент</button>
+      <button data-account="1" aria-pressed="false"><span>02</span>Подписка</button>
+      <button data-account="2" aria-pressed="false"><span>03</span>Продление</button>
+      <button data-account="3" aria-pressed="false"><span>04</span>Возврат</button>
+    </nav>
+    <aside id="notice" role="status" hidden></aside>
+    <div class="columns">
+      <section class="chat" aria-label="Диалог с ботом">
+        <div class="chat-head">
+          <div class="avatar" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-5 1 1-5a9 9 0 1 1 17-4Z"/><path d="M8 11h8m-8 4h5"/></svg></div>
+          <div><h2>Soter VPN</h2><p>Бот на этом Mac</p></div>
+          <button id="restart">В начало</button>
+        </div>
+        <div class="dialog">
+          <div id="reply" aria-live="polite">Загружаем меню…</div>
+          <div id="keyboard"></div>
+        </div>
+        <div class="note">Здесь работают кнопки бота. Переписка остаётся на компьютере. Ссылки и ключи скрыты.</div>
+      </section>
+      <div class="summary">
+        <section class="card status">
+          <div class="statusline"><span id="customer">Покупатель 01</span><span class="live">Xray</span></div>
+          <h2 id="status">Загружаем…</h2>
+          <p id="term"></p>
+          <button id="probe" disabled>Проверить подключение</button>
+          <p id="feedback" aria-live="polite">Туннель ведёт только на контрольный адрес Mac.</p>
+        </section>
+        <section class="card">
+          <div class="row"><h2>Заказы</h2><button class="link" id="update">Обновить</button></div>
+          <div id="orders"></div>
+          <button class="link" id="settle" hidden>Подтвердить учебный платёж</button>
+          <button class="link refund" id="refund" hidden>Вернуть платёж</button>
+        </section>
+        <section id="terms" class="card" hidden>
+          <h2>Периоды доступа</h2>
+          <div id="periods"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer>Локальный стенд · При остановке учебные заказы удаляются</footer>
+</body>
+</html>

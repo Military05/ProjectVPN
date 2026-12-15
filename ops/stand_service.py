@@ -27,7 +27,7 @@ def mock_transport(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         order = int(body["metadata"]["payment_order_id"])
         invoice = {"id": f"p-{order}", "amount": body["amount"], "metadata": body["metadata"], "test": True,
-                   "paid": False, "status": "pending", "confirmation": {"confirmation_url": "https://shop.invalid/"}}
+                   "paid": False, "status": "pending", "confirmation": {"confirmation_url": f"https://shop.invalid/checkout/{order}"}}
         record = catalog / f"invoice-{order}"
         if not record.is_file():
             from vault import atomic

@@ -13,6 +13,7 @@ class PanelAdapter(Protocol):
     async def read_expiry(self, client: ExpiryClient) -> ExpiryReading: ...
     async def update_client(self, update: UpdateClient) -> ExpiryReading: ...
     async def provision(self, payload: dict[str, Any]) -> None: ...
+    async def confirm_provision(self, payload: dict[str, Any]) -> bool: ...
     async def revoke(self, payload: dict[str, Any]) -> None: ...
 
 
@@ -24,6 +25,16 @@ class StubPanelAdapter:
         self.clients.setdefault(str(payload["client_uuid"]), {
             **payload, "inbound_id": str(payload["xui_inbound_id"]),
         })
+
+    async def confirm_provision(self, payload: dict[str, Any]) -> bool:
+        row = self.clients.get(str(payload["client_uuid"]))
+        if row is None:
+            return False
+        if not row.get("enable", True) or any(row.get(key) != payload.get(key) for key in (
+            "display_name", "expires_at", "flow", "xui_inbound_id",
+        )):
+            raise RuntimeError("Unexpected client state")
+        return True
 
     async def revoke(self, payload: dict[str, Any]) -> None:
         self.clients.pop(str(payload["client_uuid"]), None)
@@ -53,6 +64,12 @@ class XuiPanelAdapter:
             email=str(payload["display_name"]),
             flow=payload.get("flow"),
             expires_at=payload.get("expires_at"),
+        )
+
+    async def confirm_provision(self, payload: dict[str, Any]) -> bool:
+        return await XuiClient(self.settings).confirm_provision(
+            inbound_id=inbound_numeric_id(payload["xui_inbound_id"]), client_uuid=str(payload["client_uuid"]),
+            email=str(payload["display_name"]), flow=payload.get("flow"), expires_at=payload.get("expires_at"),
         )
 
     async def revoke(self, payload: dict[str, Any]) -> None:

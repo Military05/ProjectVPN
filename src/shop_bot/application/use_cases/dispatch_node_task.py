@@ -401,6 +401,8 @@ class DispatchNodeTask:
             current_period = await uow.subscriptions.get_current_period_entity(
                 task.subscription_id, completed_at
             )
+            if subscription is None or str(subscription.status) != "active":
+                current_period = None
         configuration = await uow.vpn.get_entity(task.vpn_configuration_id, for_update=True)
         if configuration is None:
             raise RuntimeError("VPN configuration for node task was not found")

@@ -205,7 +205,19 @@ async def recover_stale_node_tasks_job(ctx: dict) -> dict:
 
 @worker_job
 async def sync_node_status_job(ctx: dict, node_id: int | None = None) -> dict:
-    return dict(await sync_node_status(ctx["container"], node_id=node_id))
+    container = ctx["container"]
+    report = dict(await sync_node_status(container, node_id=node_id))
+    # Start the stabilization interval when fresh telemetry arrives. Paid work
+    # may resume earlier than new sales, without waiting for the minute timer.
+    control = getattr(container.applications, "capacity_control", None)
+    if control and control.capacity.policy.enabled and (report.get("synced") or report.get("offline")):
+        try:
+            await control.refresh_sales()
+        except Exception as exc:
+            logger.warning("capacity_gate_refresh_deferred error=%s", type(exc).__name__)
+        if report.get("synced"):
+            await _wake_waiting(ctx)
+    return report
 
 
 @worker_job

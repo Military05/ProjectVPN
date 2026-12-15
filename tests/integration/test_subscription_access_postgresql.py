@@ -1,6 +1,7 @@
 """SUB-02. Real PostgreSQL, synthetic settlements and a local panel adapter."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -76,6 +77,49 @@ async def shop(engine, customer_factory, checkout_factory, test_clock, monkeypat
         buy=buy, refund=refund, dashboard=dashboard, provision=provision,
         reconcile=services.reconcile_subscriptions.execute, admin=services.admin.list_subscriptions,
     )
+
+
+async def test_expiry_waiting_on_renewal_rechecks_access_before_revoking(shop, engine, monkeypatch):
+    from shop_bot.infrastructure.persistence.repositories.subscriptions import SubscriptionRepository
+
+    await shop.buy()
+    sid = (await shop.dashboard()).subscription.subscription_id
+    await shop.provision(sid)
+    config = (await shop.dashboard()).vpn_configuration
+    shop.clock.advance(days=30)
+
+    locked, proceed, revoke_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    add = SubscriptionRepository.add_period_entity
+    read = SubscriptionRepository.get_entity
+
+    async def hold_payment(repo, period):
+        locked.set()
+        await proceed.wait()
+        return await add(repo, period)
+
+    async def watch_expiration(repo, ident, *, for_update=False):
+        if ident == sid and for_update and locked.is_set():
+            revoke_started.set()
+        return await read(repo, ident, for_update=for_update)
+
+    monkeypatch.setattr(SubscriptionRepository, "add_period_entity", hold_payment)
+    monkeypatch.setattr(SubscriptionRepository, "get_entity", watch_expiration)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as jobs:
+        jobs.create_task(shop.buy())
+        await locked.wait()
+        revoke = jobs.create_task(shop.services.revoke_vpn.execute(
+            vpn_configuration_id=config.vpn_configuration_id,
+        ))
+        await revoke_started.wait()
+        assert not revoke.done()
+        proceed.set()
+
+    assert revoke.result()["status"] == "skipped_current_access"
+    current = await shop.dashboard()
+    assert current.vpn_configuration.client_uuid == config.client_uuid
+    assert current.subscription.access_until == shop.clock() + 30 * DAY
+    async with engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM panel_revoke_tasks")) == 0
 
 
 async def test_two_orders_show_continuous_expiry_on_both_screens_and_admin(shop):

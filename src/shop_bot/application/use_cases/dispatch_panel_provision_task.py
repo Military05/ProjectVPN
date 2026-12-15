@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from shop_bot.application.use_cases.fulfillment import dispatch_window, issue_paid_periods, pending_access
 from shop_bot.core.telemetry import effect, link
-from shop_bot.application.delivery import recover_batch
+from shop_bot.application.delivery import notify_committed, recover_batch
 from shop_bot.application.job_names import JobName
 from shop_bot.application.use_cases.sync_vpn_expiry import ExpiryPolicy, notify_expiry
 from shop_bot.application.ports import JobQueue, PanelGateway, UnitOfWorkFactory
@@ -22,7 +22,7 @@ class PreparedPanelDispatch:
     task_id: int
     lease_token: UUID
     attempt_no: int
-    action: Literal["provision", "compensate"]
+    action: Literal["provision", "compensate", "verify"]
     payload: dict
 
 
@@ -43,10 +43,24 @@ class DispatchPanelProvisionTask:
         if prepared.action == "compensate":
             return await self._dispatch_compensation(prepared)
 
-        try:
-            await self.panel_gateway.provision(prepared.payload)
-        except Exception as exc:
-            return await self._finalize_remote_failure(prepared, exc)
+        if prepared.action == "verify":
+            # A stopped worker may have finished the external write. Reuse an
+            # exact match only after revalidating the entitlement in finalization.
+            try:
+                present = await self.panel_gateway.confirm_provision(prepared.payload)
+            except Exception as exc:
+                await self._record_compensation_failure(prepared, exc)
+                return {"status": "needs_review", "panel_task_id": prepared.task_id}
+            if not present:
+                result = await self._record_compensation_success(prepared)
+                if result["status"] == "pending":
+                    await notify_committed(self.job_queue, JobName.DISPATCH_PANEL_PROVISION_TASK, prepared.task_id)
+                return result
+        else:
+            try:
+                await self.panel_gateway.provision(prepared.payload)
+            except Exception as exc:
+                return await self._finalize_remote_failure(prepared, exc)
 
         try:
             outcome, expiry_id = await self._finalize_provision_success(prepared)
@@ -104,17 +118,22 @@ class DispatchPanelProvisionTask:
             link(subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id)
             if task.attempts:
                 effect("retry")
-            if not task.compensation_required:
+            action: Literal["provision", "compensate", "verify"] = "compensate"
+            if not task.compensation_required or self.expiry_policy.permits_update(None):
                 valid, expires = await dispatch_window(
                     uow, subscription_id=task.subscription_id, configuration_id=task.vpn_configuration_id,
                     generation=task.vpn_generation, now=now,
                 )
-                if not valid:
+                if task.compensation_required:
+                    action = "verify" if valid else "compensate"
+                elif not valid:
                     task.cancel(now=now)
                     await uow.vpn.save_panel_task_entity(task)
                     return {"status": "cancelled", "panel_task_id": panel_task_id}
-                if expires and not task.attempts:
-                    task.payload = {**task.payload, "expires_at": expires.isoformat()}
+                else:
+                    action = "provision"
+                    if expires and not task.attempts:
+                        task.payload = {**task.payload, "expires_at": expires.isoformat()}
             attempt_no = task.start_attempt(
                 now=now,
                 lease_expires_at=now + timedelta(seconds=self.lease_seconds),
@@ -125,7 +144,7 @@ class DispatchPanelProvisionTask:
                 task_id=panel_task_id,
                 lease_token=token,
                 attempt_no=attempt_no,
-                action="compensate" if task.compensation_required else "provision",
+                action=action,
                 payload=dict(task.payload),
             )
 
@@ -151,6 +170,8 @@ class DispatchPanelProvisionTask:
             subscription = await uow.subscriptions.get_entity(task.subscription_id, for_update=True)
             pending = await pending_access(uow, task.subscription_id, lock=True)
             period = await uow.subscriptions.get_current_period_entity(task.subscription_id, now)
+            if subscription is None or str(subscription.status) != "active":
+                period = None
             configuration = await uow.vpn.get_entity(task.vpn_configuration_id, for_update=True)
             if configuration is None:
                 raise RuntimeError("VPN configuration for panel task was not found")

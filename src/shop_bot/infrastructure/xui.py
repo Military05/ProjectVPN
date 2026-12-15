@@ -74,20 +74,7 @@ class XuiClient:
 
             async def already_applied() -> bool:
                 inbound = await self._get_inbound_with_client(client, inbound_id)
-                clients = _verified_clients(inbound, inbound_id)
-                if inbound.get("enable", True) is not True:
-                    raise RuntimeError("XUI inbound disabled")
-                matches = [row for row in clients if row["id"].lower() == client_uuid.lower()
-                           or row.get("email") == email]
-                if not matches:
-                    return False
-                if len(matches) != 1:
-                    raise RuntimeError("XUI client is ambiguous")
-                row = matches[0]
-                if (row["id"] != client_uuid or row.get("enable") is not True or row.get("email") != email
-                        or (row.get("flow") or "") != (flow or "") or row.get("expiryTime") != expiry_ms):
-                    raise RuntimeError("XUI client does not match the outstanding operation")
-                return True
+                return _provision_matches(inbound, inbound_id, client_uuid, email, flow, expiry_ms)
 
             if await already_applied():
                 return
@@ -104,6 +91,14 @@ class XuiClient:
                 return
             if not await already_applied():
                 raise RuntimeError("XUI client creation could not be verified")
+
+    async def confirm_provision(
+        self, *, inbound_id: int, client_uuid: str, email: str, flow: str | None, expires_at: datetime | str | None,
+    ) -> bool:
+        lock = _LOCKS.setdefault((self.base_url, inbound_id), asyncio.Lock())
+        async with lock:
+            inbound = await self.get_inbound(inbound_id=inbound_id)
+            return _provision_matches(inbound, inbound_id, client_uuid, email, flow, _expiry_milliseconds(expires_at))
 
     async def read_expiry(self, client: ExpiryClient) -> ExpiryReading:
         return await self._sync_expiry(client, None)
@@ -226,6 +221,25 @@ class XuiClient:
 def _client_payload(inbound_id: int, client: dict[str, Any]) -> dict[str, Any]:
     # The v2 panel decodes settings as a JSON string inside the request object.
     return {"id": inbound_id, "settings": json.dumps({"clients": [client]})}
+
+
+def _provision_matches(
+    inbound: dict[str, Any], inbound_id: int, client_uuid: str, email: str, flow: str | None, expiry_ms: int,
+) -> bool:
+    clients = _verified_clients(inbound, inbound_id)
+    if inbound.get("enable", True) is not True:
+        raise RuntimeError("XUI inbound disabled")
+    matches = [row for row in clients if row["id"].lower() == client_uuid.lower()
+               or row.get("email") == email]
+    if not matches:
+        return False
+    if len(matches) != 1:
+        raise RuntimeError("XUI client is ambiguous")
+    row = matches[0]
+    if (row["id"] != client_uuid or row.get("enable") is not True or row.get("email") != email
+            or (row.get("flow") or "") != (flow or "") or row.get("expiryTime") != expiry_ms):
+        raise RuntimeError("XUI client does not match the outstanding operation")
+    return True
 
 
 def _verified_clients(inbound: dict[str, Any], inbound_id: int) -> list[dict[str, Any]]:

@@ -181,6 +181,11 @@ class BotCheckOrderRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")
 
 
+class BotSupportRequest(BotCheckOrderRequest):
+    family_ticket_id: int | None = Field(default=None, gt=0, lt=2**63)
+    family_state: Literal["opened", "answered", "closed"] = "opened"
+
+
 class PilotTicket(BaseModel):
     status: Literal["none", "opened", "answered", "closed"]
     reply: str | None = None

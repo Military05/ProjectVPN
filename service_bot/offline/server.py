@@ -8,17 +8,34 @@ from pathlib import Path
 
 from application import Event
 from storage import database, row
-from vpn_bridge import checkout, routes
+from vpn_bridge import cases, checkout, routes
 from vpn_bridge.client import BUYERS, Endpoint
 
 from .cluster import temporary_cluster
-from .telegram import Telegram, configuration
+from .telegram import GROUP, STAFF, TOPICS, Telegram, configuration
 
 
 class Family:
     def __init__(self, bot):
         self.bot = bot
         self.lock = asyncio.Lock()
+
+    async def unanswered(self, uid):
+        async with self.bot.store.transaction() as db:
+            return await row(
+                db,
+                """SELECT t.id, a.sent_id, m.id AS revision
+                FROM tickets t
+                JOIN LATERAL (SELECT id,from_staff FROM messages
+                    WHERE ticket=t.id ORDER BY id DESC LIMIT 1) m ON NOT m.from_staff
+                JOIN LATERAL (SELECT sent_id FROM outbox WHERE ticket=t.id
+                    AND destination=%s AND topic=%s AND sent_id IS NOT NULL
+                    ORDER BY id DESC LIMIT 1) a ON TRUE
+                WHERE t.client=%s AND t.service='vpn' AND t.closed_at IS NULL""",
+                GROUP,
+                TOPICS["vpn"],
+                uid,
+            )
 
     async def perform(self, data):
         op, uid = data["op"], data["uid"]
@@ -34,6 +51,16 @@ class Family:
             if not isinstance(value, str) or len(value) > 400:
                 raise ValueError("Invalid message")
             note = await self.bot.input(uid, text=value, photo=data.get("photo") is True)
+        elif op == "reply":
+            pending = await self.unanswered(uid)
+            if not pending or pending["revision"] != data.get("revision"):
+                raise ValueError("Stale staff card")
+            note = await self.bot.input(
+                STAFF,
+                reference=pending["sent_id"],
+                topic=TOPICS["vpn"],
+                text=f"Обращение №{pending['id']} получено. Можете проверить заказ в разделе VPN.",
+            )
         elif op == "order":
             number = data["value"]
             if type(number) is not int or not 0 < number < 2**63:
@@ -55,7 +82,12 @@ class Family:
                 )
         elif op != "read":
             raise ValueError("Unknown request")
-        return {**self.bot.windows[uid], "note": note}
+        case = await self.unanswered(uid)
+        return {
+            **self.bot.windows[uid],
+            "note": note,
+            "case": {"id": case["id"], "revision": case["revision"]} if case else None,
+        }
 
     async def accept(self, reader, writer):
         try:
@@ -85,9 +117,11 @@ async def run(pg, endpoint):
         bridge = Family(bot)
         async with asyncio.TaskGroup() as tasks:
             queue = tasks.create_task(checkout.worker(store, cfg))
+            links = tasks.create_task(cases.worker(store, cfg))
             async with await asyncio.start_unix_server(bridge.accept, "family.sock", limit=8192):
                 await stop.wait()
                 queue.cancel()
+                links.cancel()
 
 
 def main():

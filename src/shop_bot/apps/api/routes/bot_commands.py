@@ -11,7 +11,7 @@ from shop_bot.bootstrap.container import ServiceContainer
 from shop_bot.core.security import require_internal_api_key
 from shop_bot.schemas.bot import (
     BotCheckOrderRequest, BotDeliveryChoice, BotSeatNotice, NotificationSettings, NotificationUpdate,
-    BotOrderStatus, PilotTicket,
+    BotOrderStatus, BotSupportRequest, PilotTicket,
     BotCreateOrderRequest, BotIntentLookup,
     BotCreateOrderResponse,
     BotRegisterRequest,
@@ -127,11 +127,13 @@ async def lookup_order(
 
 @router.post("/orders/{payment_order_id}/support", response_model=PilotTicket)
 async def request_support(
-    payload: BotCheckOrderRequest, payment_order_id: int = Path(gt=0, lt=2**63),
+    payload: BotSupportRequest, payment_order_id: int = Path(gt=0, lt=2**63),
     container: ServiceContainer = Depends(get_container),
 ) -> PilotTicket:
     return PilotTicket.model_validate(await container.applications.check_order.ask(
         telegram_id=payload.telegram_id, order_id=payment_order_id,
+        **({"family_ticket_id": payload.family_ticket_id, "family_state": payload.family_state}
+           if payload.family_ticket_id is not None else {}),
     ))
 
 

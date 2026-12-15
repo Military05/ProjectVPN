@@ -152,5 +152,13 @@ def detail(cfg, item):
         if not item.get("wait_confirmed"):
             actions.append(("Подожду место", f"ui2:dc:{n}:wait"))
         actions.append(("Запросить возврат", f"ui2:dc:{n}:confirm"))
-    actions.extend([("Обновить статус", f"ui2:check:{n}"), ORDERS, CABINET, HELP, HOME])
+    actions.extend(
+        [
+            ("Обновить статус", f"ui2:check:{n}"),
+            ("Помощь по заказу", f"ui2:ask:{n}"),
+            ORDERS,
+            CABINET,
+            HOME,
+        ]
+    )
     return "\n".join(lines), actions

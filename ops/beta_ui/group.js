@@ -107,6 +107,11 @@ function display(data) {
     cover.hidden = !bot.cover;
     if (bot.cover) cover.src = "/family/" + encodeURIComponent(bot.cover) + ".jpg";
     $("family-input").hidden = false;
+    $("duty").hidden = !bot.case;
+    if (bot.case) {
+      $("ticket").textContent = "Обращение №" + bot.case.id;
+      $("reply-staff").onclick = () => submit("reply", {revision:bot.case.revision});
+    }
     if (bot.note) notice(bot.note);
   }
   $("reply").textContent = bot.text;

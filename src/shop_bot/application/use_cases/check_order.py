@@ -69,7 +69,10 @@ class CheckOrder:
             await notify_committed(self.job_queue, JobName.RECONCILE_PAYMENTS, order_id)
         return result
 
-    async def ask(self, *, telegram_id: int, order_id: int) -> dict[str, Any]:
+    async def ask(
+        self, *, telegram_id: int, order_id: int,
+        family_ticket_id: int | None = None, family_state: str = "opened",
+    ) -> dict[str, Any]:
         if not self.pilot:
             raise NotFoundError("Pilot unavailable")
         async with self.uow_factory() as uow:
@@ -78,12 +81,23 @@ class CheckOrder:
             if not owner or not order or order["user_id"] != owner["user_id"]:
                 raise NotFoundError("Order not found")
             ticket = await uow.audit.support(order_id)
-            if ticket["status"] == "none":
+            if family_ticket_id is not None:
+                # The verified Family conversation is the sole reply channel. Mirror only its state.
+                rank = {"opened": 1, "answered": 2, "closed": 3}
+                previous = ticket.get("family_ticket_id", 0)
+                if previous > family_ticket_id or (
+                    previous == family_ticket_id and rank[ticket["status"]] >= rank[family_state]
+                ):
+                    return _public_ticket(ticket)
+                ticket = {"status": family_state, "family_ticket_id": family_ticket_id}
+            elif ticket["status"] == "none":
                 ticket = {"status": "opened"}
-                await uow.audit.append(
-                    event_name=AuditEventName.PILOT_SUPPORT, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
-                    aggregate_id=order_id, payload=ticket, created_at=self.clock(),
-                )
+            else:
+                return _public_ticket(ticket)
+            await uow.audit.append(
+                event_name=AuditEventName.PILOT_SUPPORT, aggregate_type=AuditAggregateType.PAYMENT_ORDER,
+                aggregate_id=order_id, payload=ticket, created_at=self.clock(),
+            )
             return _public_ticket(ticket)
 
     async def queue(self) -> list[dict[str, Any]]:
@@ -101,6 +115,8 @@ class CheckOrder:
             if not await uow.payments.get_order(order_id, for_update=True):
                 raise NotFoundError("Order not found")
             ticket = await uow.audit.support(order_id)
+            if ticket.get("family_ticket_id"):
+                raise ConflictError("Reply through Family")
             if ticket["revision"] != revision:
                 raise ConflictError("Refresh the support request")
             if action == "answer" and ticket["status"] in ("opened", "answered") and answer in ANSWERS:
@@ -130,6 +146,8 @@ class CheckOrder:
             if self.pilot:
                 ticket = await uow.audit.support(order_id)
                 data["ticket"] = {**_public_ticket(ticket), "revision": ticket["revision"]}
+                if ticket.get("family_ticket_id"):
+                    data["ticket"]["family_ticket_id"] = ticket["family_ticket_id"]
             return data
 
     async def history(self, *, telegram_id: int, before: int | None = None) -> dict[str, Any]:

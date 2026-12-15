@@ -938,6 +938,10 @@
 
   function pilotSupportForm(ticket) {
     if (!ticket || ticket.status === "none") return "";
+    if (Number.isSafeInteger(ticket.family_ticket_id)) {
+      return `<article class="card"><strong>Family · обращение №${ticket.family_ticket_id}</strong>
+        <p>${ticket.status === "closed" ? "Диалог закрыт." : "Ответьте в теме поддержки VPN в Family."}</p></article>`;
+    }
     const summary = ticket.reply ? alertBox("info", "Последний ответ", ticket.reply) : "";
     if (ticket.status === "closed") return `<article class="card"><strong>Обращение закрыто</strong>${summary}</article>`;
     const actions = [

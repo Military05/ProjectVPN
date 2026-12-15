@@ -75,6 +75,7 @@ class FamilyGroup(Group):
 
     def capture(self, view, card):
         screen = {"text": public_text(card["text"]), "rows": [], "cover": card.get("cover")}
+        screen["case"] = card.get("case")
         if card.get("note"):
             screen["note"] = public_text(card["note"])
         actions = {}
@@ -103,6 +104,11 @@ class FamilyGroup(Group):
         if type(index) is not int or not 0 <= index < len(self.views):
             raise ValueError
         view = self.views[index]
+        if data.get("action") == "reply":
+            with self.lock:
+                card = self.call(view.uid, "reply", revision=data.get("revision"))
+                self.capture(view, card)
+            data = {"action": "read", "account": index}
         if data.get("action") == "message":
             with self.lock:
                 card = self.call(

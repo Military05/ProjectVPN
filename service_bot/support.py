@@ -5,6 +5,7 @@ import people
 import private_window
 import views
 from storage import queue, row
+from vpn_bridge import cases as vpn_cases
 
 
 async def open_ticket(db, uid, tid):
@@ -105,6 +106,8 @@ async def ensure_ticket(db, uid, service):
 
 
 async def incoming(db, cfg, uid, service, text, *, cleanup_id=None, photo_id=None):
+    if (service == "vpn" and vpn_cases.enabled(cfg, uid) and vpn_cases.PRIVATE.search(text or "")):
+        return await queue(db, uid, "Скрывайте ключи, QR и ссылки. Пришлите вопрос без данных подключения.")
     ticket = await ensure_ticket(db, uid, service)
     await record(db, ticket, uid, text, photo_id=photo_id)
     await card(db, cfg, ticket, text, photo_id=photo_id)
@@ -146,6 +149,7 @@ async def close(db, cfg, uid, ticket):
         (uid, tid),
     )
     await end_assignment(db, tid)
+    await vpn_cases.advance(db, cfg, ticket, "closed")
     await notify(
         db,
         cfg,
@@ -217,7 +221,11 @@ def valid_answer(text, photo_id=None):
 async def answer(db, cfg, uid, ticket, text, *, receipt_for=None, photo_id=None):
     if not valid_answer(text, photo_id):
         return "Ответ не отправлен. Пришлите текст до 3800 символов или фото."
+    if (ticket["service"] == "vpn" and vpn_cases.enabled(cfg, ticket["client"])
+            and vpn_cases.PRIVATE.search(text or "")):
+        return "Удалите из ответа ключи, токены и ссылки."
     message_id = await record(db, ticket, uid, text, from_staff=True, photo_id=photo_id)
+    await vpn_cases.advance(db, cfg, ticket, "answered")
     await notify(
         db,
         cfg,

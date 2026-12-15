@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from storage import menu_source, screen, select
 
-from . import checkout, views
+from . import cases, checkout, views
 from .client import Client, Rejected, Unavailable, enabled
 
 
@@ -47,6 +47,9 @@ async def read(api, cfg, action, update_id):
             )
         await api.post(f"orders/{number}/delivery", choice=choice)
         action = f"ui2:check:{number}"
+    if match := re.fullmatch(r"ui2:ask:([1-9][0-9]{0,18})", action):
+        number = int(match[1])
+        return await cases.Link.verify(api, number, f"family-support-{number}-{update_id}")
     if match := re.fullmatch(r"ui2:check:([1-9][0-9]{0,18})", action):
         number = int(match[1])
         return views.detail(
@@ -80,6 +83,8 @@ async def resolve(store, cfg, request):
             current = await menu_source(db, event)
             if not current or current["id"] != event.edit_of or current["updating"]:
                 return "Меню обновилось. Откройте /menu."
+        if isinstance(content, cases.Link):
+            return await content.attach(db, cfg, event.uid)
         if isinstance(content, checkout.Quote):
             content = await content.save(db, event.uid)
         await select(db, event.uid, "vpn", "menu")

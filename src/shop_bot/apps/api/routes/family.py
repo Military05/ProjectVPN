@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import struct
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -64,6 +65,31 @@ class PrivateGate:
         await self.app(scope, receive, send)
 
 
+def owner_only(path, info):
+    """Recognize systemd's named-user ACL. A 0440 mode alone is never sufficient."""
+    if info.st_uid not in (0, os.geteuid()):
+        return False
+    if not info.st_mode & 0o077:
+        return True
+    if (
+        info.st_uid != 0
+        or info.st_mode & 0o777 != 0o440
+        or not str(path).startswith("/run/credentials/")
+    ):
+        return False
+    try:
+        acl = os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        return acl[:4] == struct.pack("<I", 2) and list(struct.iter_unpack("<HHI", acl[4:])) == [
+            (1, 4, 0xFFFFFFFF),  # root, read
+            (2, 4, os.geteuid()),  # only this service
+            (4, 0, 0xFFFFFFFF),  # group, none
+            (16, 4, 0xFFFFFFFF),  # mask, read
+            (32, 0, 0xFFFFFFFF),  # other, none
+        ]
+    except (AttributeError, OSError, struct.error):
+        return False
+
+
 @dataclass(frozen=True, repr=False)
 class Grants:
     profiles: dict[int, tuple[int, str]] = field(repr=False)
@@ -75,7 +101,7 @@ class Grants:
         if not root.is_absolute() or path.is_symlink() or not path.is_file():
             raise ValueError("Missing Family credential")
         st = path.stat()
-        if st.st_mode & 0o077 or not 1 <= st.st_size <= 8192:
+        if not owner_only(path, st) or not 1 <= st.st_size <= 8192:
             raise ValueError("Private Family credentials required")
         d = json.loads(path.read_bytes())
         members = settings.beta_telegram_ids

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,12 +24,37 @@ class Rejected(Exception):
         super().__init__(code)
 
 
+def owner_only(path, info):
+    """Recognize systemd's named-user ACL. A 0440 mode alone is never sufficient."""
+    if info.st_uid not in (0, os.geteuid()):
+        return False
+    if not info.st_mode & 0o077:
+        return True
+    if (
+        info.st_uid != 0
+        or info.st_mode & 0o777 != 0o440
+        or not str(path).startswith("/run/credentials/")
+    ):
+        return False
+    try:
+        acl = os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        return acl[:4] == struct.pack("<I", 2) and list(struct.iter_unpack("<HHI", acl[4:])) == [
+            (1, 4, 0xFFFFFFFF),  # root, read
+            (2, 4, os.geteuid()),  # only this service
+            (4, 0, 0xFFFFFFFF),  # group, none
+            (16, 4, 0xFFFFFFFF),  # mask, read
+            (32, 0, 0xFFFFFFFF),  # other, none
+        ]
+    except (AttributeError, OSError, struct.error):
+        return False
+
+
 def credential(directory, name, minimum, maximum):
     path = directory / name
     if not directory.is_absolute() or path.is_symlink() or not path.is_file():
         raise ValueError("VPN credential unavailable")
     info = path.stat()
-    if info.st_mode & 0o077 or not minimum <= info.st_size <= maximum:
+    if not owner_only(path, info) or not minimum <= info.st_size <= maximum:
         raise ValueError("Check VPN credential permissions and size")
     return path.read_text(encoding="ascii").rstrip("\r\n")
 

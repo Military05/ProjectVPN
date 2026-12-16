@@ -176,6 +176,14 @@ def inspect_bundle(data, role, revision, digest):
                         ui in names and original in names and archive.read(ui) == archive.read(original),
                         "Soter and ProjectVPN UI mismatch",
                     )
+                icon = "family/app/web/dist/assets/soter-icon.svg"
+                original_icon = "src/shop_bot/apps/api/static/admin/assets/soter-icon.svg"
+                if b'/assets/soter-icon.svg' in archive.read("family/app/admin/soter_ui/index.html"):
+                    require(
+                        icon in names and original_icon in names
+                        and archive.read(icon) == archive.read(original_icon),
+                        "Soter favicon mismatch",
+                    )
             if "family/app/vpn_bridge/devices.py" in names:
                 require("family/app/vpn_bridge/connection_guide.json" in names, "missing VPN guide")
             for file in ("main.py", "deploy/yandex/check_telegram.py"):

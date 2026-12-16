@@ -23,6 +23,11 @@ async def admin_ui_index() -> FileResponse:
     return FileResponse(INDEX_FILE)
 
 
+@router.get("/assets/soter-icon.svg", include_in_schema=False)
+async def soter_icon() -> FileResponse:
+    return FileResponse(ASSETS_DIR / "soter-icon.svg", media_type="image/svg+xml")
+
+
 def register_admin_ui(app: FastAPI) -> None:
     app.mount(
         "/admin-ui/assets",

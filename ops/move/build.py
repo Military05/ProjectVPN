@@ -236,6 +236,9 @@ def family_files(tree, family_wheels):
         ):
             raise ValueError(f"Unexpected web asset: {rel}")
         result[f"family/app/web/dist/{rel}"] = file.read_bytes()
+    result["family/app/web/dist/assets/soter-icon.svg"] = tree[
+        "src/shop_bot/apps/api/static/admin/assets/soter-icon.svg"
+    ]
     index = result["family/app/web/dist/index.html"].decode()
     refs = re.findall(r'["\x27]/?(assets/[^"\x27]+)["\x27]', index)
     if not refs or any("family/app/web/dist/" + ref not in result for ref in refs):

@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN check the source archive
+
+[Timer]
+OnCalendar=*-*-* *:*:30 UTC
+AccuracySec=5s
+Persistent=true
+Unit=pvn-archive-job@check.service
+
+[Install]
+WantedBy=timers.target

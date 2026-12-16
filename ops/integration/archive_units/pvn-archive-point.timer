@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN capture and publish recovery points
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=pvn-archive-point.service
+
+[Install]
+WantedBy=timers.target

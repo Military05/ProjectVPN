@@ -1,0 +1,35 @@
+[Unit]
+Description=ProjectVPN capture a recovery point and publish it offsite
+After=network-online.target
+Wants=network-online.target
+After=projectvpn-db.service pvn-archive-receive.service
+Requisite=projectvpn-db.service pvn-archive-receive.service
+
+[Service]
+Type=oneshot
+User=pvnbackup
+Group=pvnbackup
+EnvironmentFile=/etc/projectvpn/archive.env
+StateDirectory=projectvpn-archive
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/projectvpn-archive
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+Nice=10
+CPUWeight=25
+IOWeight=25
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=512M
+TasksMax=32
+ExecStart=/opt/projectvpn/archive-tools/point-and-publish
+TimeoutStartSec=4min 30s
+TimeoutStopSec=15s

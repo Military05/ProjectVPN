@@ -22,6 +22,8 @@ from pathlib import Path
 
 FAMILY = Path(__file__).resolve().parents[2] / "service_bot"
 MAXIMUM = 128 * 1024**2
+GIB = 1024**3
+MAX_VOLUME_GIB = 12
 
 
 def require(ok, label):
@@ -36,8 +38,15 @@ def image(*args, phrase=None):
 
 
 @contextmanager
-def volume():
-    work = Path(tempfile.mkdtemp(prefix="familypg-", dir="/private/tmp"))
+def volume(*, size_gib: int | None = None):
+    workspace = Path("/private/tmp")
+    if size_gib is not None:
+        require(type(size_gib) is int and 1 <= size_gib <= MAX_VOLUME_GIB, "invalid_volume_gib")
+        # A sparse image grows as the restore writes to it. Check the backing
+        # filesystem before accepting the selected restore size.
+        storage = os.statvfs(workspace)
+        require(storage.f_bavail * storage.f_frsize >= size_gib * GIB, "insufficient_volume_space")
+    work = Path(tempfile.mkdtemp(prefix="familypg-", dir=workspace))
     disk = work / "temporary.sparseimage"
     mount = work / "vol"
     try:
@@ -46,7 +55,7 @@ def volume():
             "create",
             "-quiet",
             "-size",
-            "1g",
+            f"{size_gib or 1}g",
             "-type",
             "SPARSE",
             "-fs",

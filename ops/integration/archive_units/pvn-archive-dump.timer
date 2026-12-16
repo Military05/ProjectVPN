@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN create a daily logical dump
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=pvn-archive-job@dump.service
+
+[Install]
+WantedBy=timers.target

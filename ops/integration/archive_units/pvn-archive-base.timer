@@ -1,0 +1,11 @@
+[Unit]
+Description=ProjectVPN create a weekly base backup
+
+[Timer]
+OnCalendar=Sun *-*-* 01:15:00 UTC
+AccuracySec=5s
+Persistent=true
+Unit=pvn-archive-job@base.service
+
+[Install]
+WantedBy=timers.target

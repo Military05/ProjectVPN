@@ -1,0 +1,37 @@
+[Unit]
+Description=ProjectVPN local PostgreSQL 16 WAL receiver
+After=projectvpn-db.service
+Requisite=projectvpn-db.service
+
+[Service]
+Type=exec
+User=pvnbackup
+Group=pvnbackup
+EnvironmentFile=/etc/projectvpn/archive.env
+StateDirectory=projectvpn-archive
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/projectvpn-archive
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+Nice=10
+CPUWeight=25
+IOWeight=25
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=128M
+TasksMax=8
+ExecStart=/usr/bin/python3 -B /opt/projectvpn/archive-tools/archive_space.py receive
+Restart=always
+RestartSec=15s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

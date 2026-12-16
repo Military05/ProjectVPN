@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+cd /opt/projectvpn/archive-tools
+/usr/bin/python3 -B archive_space.py check
+point=$(/usr/bin/python3 -B vault.py point)
+printf '%s\n' "$point"
+name=$(printf '%s\n' "$point" | /usr/bin/python3 -c '
+import json, re, sys
+name = json.load(sys.stdin)["id"]
+if not re.fullmatch(r"pv_[0-9]{8}T[0-9]{6}_[a-f0-9]{12}", name):
+    sys.exit("invalid restore point")
+print(name)
+')
+if /usr/bin/python3 -B vault_offsite.py publish --point "$name"; then
+    exit 0
+fi
+# A transfer may have committed in Borg before its acknowledgement was lost.
+# Retrying the identical point safely verifies or creates the same archive.
+exec /usr/bin/python3 -B vault_offsite.py publish --point "$name"

@@ -1,5 +1,7 @@
 # vless-shopbot
 
+Для продолжения работы откройте [историю ProjectVPN и Family](docs/family/HISTORY_RU.md), [план запуска](docs/family/LAUNCH_RU.md), [полную очередь работ](docs/family/FULL_PLAN_RU.md) и [счётчик готовности](docs/family/PROGRESS_RU.md).
+
 **[Состояние выпуска](docs/family/RELEASE_RU.md)** · **[Закрытая бета Family и ProjectVPN](docs/family/PRIVATE_RU.md)** · [Учебный запуск на Mac](docs/family/START_RU.md) · [Общий план](docs/family/PLAN_RU.md) · [Приёмка на Mac](docs/family/ACCEPTANCE_RU.md) · [Размещение и следующие этапы](docs/family/MOVE_RU.md)
 
 Ветка `codex/family-integration` содержит закрытую версию для двух администраторов. В действующей Family отправьте боту `/start vpn` в личном чате. Каждый участник получает собственный бесплатный профиль с выходом в Нидерландах. Доступ в панели ограничен существующим разрешённым логином. Продажи VPN и рассылки отключены. Для остальных пользователей сохранён прежний предпросмотр. [Исходная инструкция](FAMILY_INTEGRATION_RU.md) и [результаты подготовки](docs/family/MOVE_01_RU.md) описывают предыдущие этапы.

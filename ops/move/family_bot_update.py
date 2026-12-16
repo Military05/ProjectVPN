@@ -199,7 +199,7 @@ def git_source(revision, name):
 
 def pack(args):
     revision = ref(args.revision)
-    old = json.loads(read(args.baseline.absolute()))
+    old = json.loads(read(args.baseline.resolve(strict=True)))
     validate_hashes(old, absent=True)
     files = {name: git_source(revision, name) for name in FILES}
     files["manifest.json"] = json.dumps({
@@ -265,6 +265,8 @@ def verified_host():
         directory(path)
     need((ROOT / "rollback/db114982a673/active").is_file(), "private Family release missing")
     need((ROOT / "updates/2e9621a8c7b9/manifest.json").is_file(), "Soter baseline missing")
+    socket = LIVE.parent / "vpn-checkout/api.sock"
+    need(not socket.exists() and not socket.is_symlink(), "checkout is installed")
 
 
 def validate_selector(app, seal):
@@ -478,6 +480,9 @@ def main():
         print(json.dumps(hashes(FILES), sort_keys=True))
         return
     with os.fdopen(os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        info = os.fstat(lock.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+             "unsafe shared cutover lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         signal.signal(signal.SIGTERM, interrupted)
         if args.action == "rollback":

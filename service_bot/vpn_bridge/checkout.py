@@ -51,6 +51,15 @@ class Quote:
         if self.transition is not None:
             if training:
                 raise Unavailable()
+            # The paid pilot adds this column explicitly. Keep the 030 schema usable.
+            available = await row(
+                db,
+                """SELECT attname FROM pg_attribute
+                   WHERE attrelid='vpn_intents'::regclass AND attname='transition_id' AND NOT attisdropped
+                     AND has_column_privilege(current_user, attrelid, attnum, 'INSERT')""",
+            )
+            if not available:
+                return "Смена тарифа пока недоступна.", [views.CABINET, views.HELP, views.HOME]
             screen = interface.transition_quote(self.transition, token)
             await db.execute(
                 """INSERT INTO vpn_intents(

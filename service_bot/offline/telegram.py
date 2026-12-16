@@ -3,6 +3,8 @@
 import time
 from types import SimpleNamespace
 
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import EditMessageText
 from aiogram.types import Update
 from application import bind_installation
 from config import Config
@@ -137,8 +139,16 @@ class Telegram:
     async def send_message(self, chat_id, text, **kwargs):
         return self.capture(chat_id, text, **kwargs)
 
-    async def edit_message_text(self, chat_id, text, **kwargs):
-        return self.capture(chat_id, text, **kwargs)
+    async def edit_message_text(self, chat_id, text, message_id, **kwargs):
+        current = self.windows.get(chat_id)
+        if current and current["mid"] == message_id and current["cover"] is not None:
+            # A native Soter text window replaces the earlier Family photo,
+            # rather than editing the photo as a text message in place.
+            raise TelegramBadRequest(
+                EditMessageText(chat_id=chat_id, message_id=message_id, text=text),
+                "there is no text in the message to edit",
+            )
+        return self.capture(chat_id, text, message_id=message_id, **kwargs)
 
     async def send_photo(self, chat_id, photo, caption, **kwargs):
         return self.capture(chat_id, caption, photo=photo, **kwargs)

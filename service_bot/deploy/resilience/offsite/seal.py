@@ -69,6 +69,16 @@ MODULES = {
     "views",
 }
 VPN_BRIDGE = {"__init__", "cases", "checkout", "client", "private", "routes", "views"}
+FAMILY_RENDER = frozenset({
+    "shop_bot/__init__.py",
+    "shop_bot/apps/bot/__init__.py",
+    "shop_bot/apps/bot/account_views.py",
+    "shop_bot/apps/bot/keyboards.py",
+    "shop_bot/apps/bot/notification_views.py",
+    "shop_bot/apps/bot/payment_views.py",
+    "shop_bot/domain/services/offer.py",
+    "shop_bot/schemas/bot.py",
+})
 ADMIN = {
     "__init__",
     "__main__",
@@ -177,6 +187,16 @@ def selected(root):
             check(devices.is_file() and catalog.is_file())
             yield devices
             yield catalog
+    interface = app / "vpn_bridge/interface.py"
+    if interface.exists() or interface.is_symlink():
+        check(interface.is_file())
+        yield interface
+    render = app / "shop_bot"
+    if render.exists() or render.is_symlink() or interface.exists():
+        for name in sorted(FAMILY_RENDER):
+            source = app / name
+            check(source.is_file())
+            yield source
     for name in ["requirements.txt", "grants.sql"]:
         yield app / name
     migrations = sorted((app / "migrations").glob("*.sql"))

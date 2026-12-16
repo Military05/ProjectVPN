@@ -74,11 +74,11 @@ def picker(issue=False):
     return text, buttons
 
 
-def guide(device_id, device, is_private):
+def guide(device_id, device, artifacts):
     mobile = device["camera"]
     title = device["name"]
     # The training group has no real profiles. Never offer an export there.
-    if is_private:
+    if artifacts:
         acquire = "Нажмите «Получить ключ» → «Скопировать ключ»."
         second = (
             "Можно открыть «Показать QR-код» на другом экране и отсканировать его через «+» → QR code."
@@ -101,7 +101,7 @@ def guide(device_id, device, is_private):
         "4. Дождитесь Connected и откройте знакомый сайт. При замене ключа сначала импортируйте и проверьте новый профиль, затем удалите старый.",
     ]
     buttons = [INSTALL]
-    if is_private:
+    if artifacts:
         buttons.append(("Получить ключ", "ui2:key"))
         if mobile:
             buttons.append(("Показать QR-код", "ui2:qr"))
@@ -148,7 +148,7 @@ def preview(code, is_private):
     )
 
 
-def page(action, is_private):
+def page(action, is_private, *, artifacts=None):
     if action == "ui2:guide":
         return picker()
     if action == "ui2:issue":
@@ -164,7 +164,7 @@ def page(action, is_private):
     if not platform:
         return None
     if route == "guide":
-        return guide(code, platform, is_private)
+        return guide(code, platform, is_private if artifacts is None else artifacts)
     buttons = [
         (stage["name"], f"ui2:issue:{code}:{key}") for key, stage in catalog()["stages"].items()
     ]

@@ -22,6 +22,16 @@ from pathlib import Path, PurePosixPath
 MIB = 1024 * 1024
 MAX_ARCHIVE = 80 * MIB
 ROLES = ("yandex", "netherlands")
+FAMILY_RENDER = frozenset({
+    "shop_bot/__init__.py",
+    "shop_bot/apps/bot/__init__.py",
+    "shop_bot/apps/bot/account_views.py",
+    "shop_bot/apps/bot/keyboards.py",
+    "shop_bot/apps/bot/notification_views.py",
+    "shop_bot/apps/bot/payment_views.py",
+    "shop_bot/domain/services/offer.py",
+    "shop_bot/schemas/bot.py",
+})
 # Neither the ASGI lifespans nor the worker main function may run during inspection.
 PROBE = """
 import os, sys
@@ -144,6 +154,20 @@ def inspect_bundle(data, role, revision, digest):
                 "templates/family-vpn-api.socket",
                 "templates/family-vpn-api.service",
             }
+            family_render = {
+                n.removeprefix("family/app/")
+                for n in names
+                if n.startswith("family/app/shop_bot/")
+            }
+            if family_render or "family/app/vpn_bridge/interface.py" in names:
+                require(family_render == FAMILY_RENDER, "unexpected or incomplete Family render library")
+                for path in family_render:
+                    original = "src/" + path
+                    if original in names:
+                        require(
+                            archive.read("family/app/" + path) == archive.read(original),
+                            "Family render source mismatch",
+                        )
             if "family/app/admin/soter.py" in names:
                 for part in ("index.html", "assets/app.js", "assets/family.js", "assets/styles.css"):
                     ui = "family/app/admin/soter_ui/" + part

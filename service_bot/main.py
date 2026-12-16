@@ -26,6 +26,7 @@ from psycopg import OperationalError
 from storage import database, rows
 from telegram_input import poll
 from vpn_bridge import cases, checkout
+from vpn_bridge.client import checkout_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,7 @@ async def session(env, runtime):
                 "poll": poll(store, bot, cfg),
                 "news": news_sender(store, bot, cfg),
             }
-            if cfg.vpn is not None and cfg.vpn.mode != "private":
+            if checkout_endpoint(cfg) is not None:
                 jobs["vpn_orders"] = checkout.worker(store, cfg)
                 jobs["vpn_support"] = cases.worker(store, cfg)
             await runtime.workers(jobs)

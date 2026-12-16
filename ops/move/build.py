@@ -61,6 +61,16 @@ NODE_ROOTS = [
     "structlog",
     "sentry-sdk",
 ]
+FAMILY_RENDER = frozenset({
+    "shop_bot/__init__.py",
+    "shop_bot/apps/bot/__init__.py",
+    "shop_bot/apps/bot/account_views.py",
+    "shop_bot/apps/bot/keyboards.py",
+    "shop_bot/apps/bot/notification_views.py",
+    "shop_bot/apps/bot/payment_views.py",
+    "shop_bot/domain/services/offer.py",
+    "shop_bot/schemas/bot.py",
+})
 FAMILY_DEPLOY = {
     "linux.lock.txt",
     "audit.py",
@@ -203,7 +213,11 @@ def family_files(tree, family_wheels):
                 raise ValueError("Family Telegram import changed")
             data = data.replace(b"from aiogram import Bot\n", b"from family_api import Bot\n")
         result["family/app/" + name] = data
-    # The standalone Telegram process is not shipped with Family. Copy only its shared catalog.
+    # Both interfaces use the same presentation code. Leave the broader domain
+    # package (whose initializer imports provisioning) and bot runtime out.
+    for rel in sorted(FAMILY_RENDER):
+        result["family/app/" + rel] = tree["src/" + rel]
+    # The standalone Telegram process is not shipped with Family. Copy its shared catalog.
     result["family/app/vpn_bridge/connection_guide.json"] = tree[
         "src/shop_bot/apps/bot/connection_guide.json"
     ]

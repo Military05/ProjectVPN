@@ -23,6 +23,9 @@ async def dashboard_endpoint(
     container: ServiceContainer = Depends(get_container),
 ) -> BotDashboardResponse:
     payload = await get_user_dashboard(container, telegram_id=telegram_id)
+    if container.settings.family_checkout_enabled:
+        # Family obtains a profile separately, after the current entitlement is rechecked.
+        payload = {**payload, "vpn_configuration": None}
     return BotDashboardResponse.model_validate(payload)
 
 

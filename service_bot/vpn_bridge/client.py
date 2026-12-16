@@ -11,6 +11,7 @@ from pathlib import Path
 import aiohttp
 
 SOCKET = "/opt/family/vpn-api/api.sock"
+PILOT_SOCKET = "/opt/family/vpn-checkout/api.sock"
 BUYERS = tuple(range(8_000_000_000_001_001, 8_000_000_000_001_005))
 
 
@@ -85,7 +86,7 @@ class Endpoint:
         if self.training:
             if self.members != BUYERS:
                 raise ValueError("Training is restricted to the simulator")
-        elif self.mode != "private" or not self.unix:
+        elif self.mode not in {"private", "pilot"} or not self.unix:
             raise ValueError("Family service requires a local Unix socket")
         elif (
             not self.members
@@ -119,14 +120,11 @@ class Endpoint:
                 for k in ("FAMILY_VPN_URL", "FAMILY_VPN_ADMIN_KEY", "FAMILY_VPN_INTERNAL_KEY")
             ):
                 raise ValueError("Socket mode requires a systemd credential only")
+            if mode not in {"training", "private"}:
+                raise ValueError("Unknown VPN socket mode")
             directory = Path(env.get("CREDENTIALS_DIRECTORY", ""))
             key = credential(directory, "vpn.admin" if admin else "vpn.internal", 64, 66)
-            members = BUYERS
-            if mode != "training":
-                roster = json.loads(credential(directory, "vpn.members", 3, 65536))
-                if not isinstance(roster, list):
-                    raise ValueError("Expected an ordered membership list")
-                members = tuple(roster)
+            members = BUYERS if mode == "training" else membership(directory, "vpn.members")
             return cls("http://localhost", key, admin=admin, unix=True, members=members, mode=mode)
         if transport != "loopback" or mode != "training":
             raise ValueError("Unknown VPN transport")
@@ -134,14 +132,47 @@ class Endpoint:
         return cls(env["FAMILY_VPN_URL"], env[name], admin)
 
 
+    @classmethod
+    def load_pilot(cls, env):
+        if env.get("FAMILY_VPN_CHECKOUT", "").lower() != "true":
+            return None
+        if any(
+            env.get(k, "").lower() != "false"
+            for k in ("CUSTOMER_MESSAGES_ENABLED", "CAPACITY_NOTIFICATIONS_ENABLED")
+        ):
+            raise ValueError("External delivery must be disabled")
+        directory = Path(env.get("CREDENTIALS_DIRECTORY", ""))
+        return cls("http://localhost", credential(directory, "vpn.checkout", 64, 66),
+                   unix=True, members=membership(directory, "vpn.buyers"), mode="pilot")
+
+
+def membership(directory, name):
+    roster = json.loads(credential(directory, name, 3, 65536))
+    if not isinstance(roster, list):
+        raise ValueError("Expected an ordered membership list")
+    return tuple(roster)
+
+
+def checkout_endpoint(cfg):
+    pilot = getattr(cfg, "vpn_checkout", None)
+    base = getattr(cfg, "vpn", None)
+    return pilot or (base if base and base.training else None)
+
+
+def endpoint_for(cfg, uid):
+    base = getattr(cfg, "vpn", None)
+    if base and not base.admin and base.allows(uid) and (
+        base.training or uid in getattr(cfg, "agents", ())
+    ):
+        return base
+    pilot = getattr(cfg, "vpn_checkout", None)
+    if pilot and pilot.allows(uid):
+        return pilot
+    return None
+
+
 def enabled(cfg, uid):
-    endpoint = getattr(cfg, "vpn", None)
-    return (
-        endpoint is not None
-        and not endpoint.admin
-        and endpoint.allows(uid)
-        and (endpoint.training or uid in getattr(cfg, "agents", ()))
-    )
+    return endpoint_for(cfg, uid) is not None
 
 
 class Client:
@@ -157,7 +188,8 @@ class Client:
 
     async def __aenter__(self):
         header = "X-Admin-Token" if self.endpoint.admin else "X-Internal-Api-Key"
-        connector = aiohttp.UnixConnector(path=SOCKET) if self.endpoint.unix else None
+        path = PILOT_SOCKET if self.endpoint.mode == "pilot" else SOCKET
+        connector = aiohttp.UnixConnector(path=path) if self.endpoint.unix else None
         self.session = aiohttp.ClientSession(
             connector=connector,
             headers={header: self.endpoint.key},
@@ -206,14 +238,20 @@ class Client:
     async def post(self, path, **payload):
         if self.endpoint.admin:
             raise Rejected("read_only")
+        if self.endpoint.mode != "pilot" and path in {"family/checkout-link", "family/paid-profile"}:
+            raise Rejected("forbidden")
         if self.endpoint.mode == "private" and path not in {"register", "family/profile"}:
             raise Rejected("sales_paused")
         return await self.request("POST", path, json={**payload, "telegram_id": self.uid})
 
-    async def account(self):
+    async def dashboard(self):
         dashboard = await self.get("dashboard")
         if dashboard.get("user") is None:
             await self.post("register", name_or_nick=self.endpoint.label(self.uid))
             dashboard = await self.get("dashboard")
+        return dashboard
+
+    async def account(self):
+        dashboard = await self.dashboard()
         orders, periods = await asyncio.gather(self.get("orders"), self.get("periods"))
         return dashboard, orders, periods

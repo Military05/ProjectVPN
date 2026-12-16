@@ -18,13 +18,14 @@ from uuid import UUID
 
 import segno
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictInt
 
 from shop_bot.core.config import Settings
 from shop_bot.core.security import require_admin_token, require_internal_api_key
 from shop_bot.domain.vpn.builder import VlessBuildInput, VlessUriBuilder
 
+PRIVATE_HEADERS = {"Cache-Control": "no-store, private", "Pragma": "no-cache"}
 STATUS = Path("/var/lib/projectvpn-status/current.json")
 # Explicit allowlist prevents enabling payments by adding another route to a shared router.
 READ = frozenset(
@@ -160,6 +161,15 @@ class AccessRequest(BaseModel):
     kind: Literal["key", "qr"]
 
 
+def profile_response(kind: Literal["key", "qr"], uri: str) -> JSONResponse:
+    value = uri
+    if kind == "qr":
+        with BytesIO() as buffer:
+            segno.make_qr(uri, error="m").save(buffer, kind="png", scale=8, border=4)
+            value = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return JSONResponse({"kind": kind, "value": value}, headers=PRIVATE_HEADERS)
+
+
 def observed(slot: int | None):
     """The API reads the receipt locally, never calls a remote server in a menu request."""
     unknown = {"online": None, "updated": None, "sent": None, "received": None}
@@ -218,14 +228,4 @@ def install_private_api(app: FastAPI, settings: Settings):
         if request.url.query:
             raise HTTPException(400, "Unexpected query")
         _, uri = grants.owned(data.telegram_id)
-        if data.kind == "qr":
-            buf = BytesIO()
-            segno.make_qr(uri, error="m").save(buf, kind="png", scale=8, border=4)
-            value = base64.b64encode(buf.getvalue()).decode("ascii")
-        else:
-            value = uri
-        return Response(
-            json.dumps({"kind": data.kind, "value": value}),
-            media_type="application/json",
-            headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
-        )
+        return profile_response(data.kind, uri)

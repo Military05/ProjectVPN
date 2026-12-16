@@ -123,7 +123,7 @@ async def client_action(db, cfg, e):
     )
     choices = None
     if service == "vpn" and vpn.enabled(cfg, uid) and not action.startswith("resume:"):
-        prompt, choices = devices.support_menu(ticket, cfg.vpn.mode == "private")
+        prompt, choices = devices.support_menu(ticket, vpn.endpoint_for(cfg, uid).mode == "private")
     if ticket:
         return await support.notify(
             db,

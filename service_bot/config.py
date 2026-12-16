@@ -17,6 +17,7 @@ class Config:
     billing_timezone: ZoneInfo = DEFAULT_BILLING_ZONE
     billing_staff: AbstractSet[int] = frozenset()
     vpn: Endpoint | None = None
+    vpn_checkout: Endpoint | None = None
 
     def __post_init__(self):
         if (
@@ -29,6 +30,11 @@ class Config:
             or min(self.topics.values()) <= 0
         ):
             raise ValueError("Проверьте ID группы, сотрудников и трёх разных тем")
+        if self.vpn_checkout and (
+            self.vpn_checkout.mode != "pilot"
+            or self.vpn and (self.vpn.training or set(self.vpn.members) & set(self.vpn_checkout.members))
+        ):
+            raise ValueError("Для тестовой покупки нужен отдельный список клиентов")
 
     @classmethod
     def from_env(cls, env, names):
@@ -45,6 +51,7 @@ class Config:
                     if i.strip()
                 ),
                 vpn=Endpoint.load(env),
+                vpn_checkout=Endpoint.load_pilot(env),
             )
         except KeyError as error:
             raise ValueError(f"В .env отсутствует {error.args[0]}") from None

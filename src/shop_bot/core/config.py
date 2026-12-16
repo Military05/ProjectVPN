@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     bot_dedup_ttl_seconds: int = 3600
     closed_beta_enabled: bool = False
     family_private: bool = False
+    family_checkout_enabled: bool = False
     beta_telegram_ids: list[StrictInt] = Field(default_factory=list)
 
     payment_default_provider: Literal["dummy", "yookassa", "cryptobot", "heleket", "ton"] = "dummy"
@@ -189,6 +190,23 @@ class Settings(BaseSettings):
             raise ValueError("A disabled placeholder is restricted to the isolated staging panel")
         if self.closed_beta_enabled != bool(self.beta_telegram_ids):
             raise ValueError("Closed beta requires an explicit, nonempty participant list and switch")
+        if self.family_checkout_enabled and (
+            self.app_env != "staging"
+            or self.family_private
+            or not self.closed_beta_enabled
+            or self.payment_default_provider != "yookassa"
+            or self.service_mode == "bot"
+            or self.customer_messages_enabled
+            or self.capacity_notifications_enabled
+            or self.auto_seed_demo_data
+            or self.demo_node_auto_register
+            or self.debug
+            or not self.internal_api_key.isascii()
+            or not self.admin_api_token.isascii()
+            or min(len(self.internal_api_key), len(self.admin_api_token)) < 32
+            or self.internal_api_key == self.admin_api_token
+        ):
+            raise ValueError("Family checkout requires isolated staging and the Family Telegram process")
         if self.family_private:
             # Independent, non-billable grants. This mode must never admit simulated payments.
             if (self.app_env != "family" or self.service_mode not in ("api", "worker")

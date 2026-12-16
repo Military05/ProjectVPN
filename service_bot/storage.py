@@ -2,10 +2,46 @@
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager
+from html import unescape
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+
+
+GROUPED_CALLBACK = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+LINK = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def has_row_indices(buttons):
+    return isinstance(buttons, (list, tuple)) and any(
+        isinstance(button, (list, tuple)) and len(button) > 2 for button in buttons
+    )
+
+
+def grouped_buttons(buttons):
+    """Validate all rows together before rendering or authorizing a callback."""
+    if not isinstance(buttons, (list, tuple)) or not buttons:
+        return False
+    previous = -1
+    for button in buttons:
+        if not isinstance(button, (list, tuple)) or len(button) != 3:
+            return False
+        text, action, index = button
+        if (
+            not isinstance(text, str)
+            or not text
+            or not isinstance(action, str)
+            or not GROUPED_CALLBACK.fullmatch(action)
+            or action == "news"
+            or type(index) is not int
+            or index < 0
+            or index not in (previous, previous + 1)
+        ):
+            return False
+        previous = index
+    return True
 
 
 async def row(db, sql, *args):
@@ -92,6 +128,18 @@ async def queue(
     ticket_summary=False,
 ):
     """Enqueue inside the same transaction as the state change."""
+    if has_row_indices(buttons) and (
+        cover != "vpn"
+        or destination <= 0
+        or any(
+            value is not None
+            for value in (topic, ticket, group_prompt_for, reply_assignment, photo_id)
+        )
+        or not grouped_buttons(buttons)
+        or LINK.search(unescape(text))
+        or any(LINK.search(unescape(button[0])) for button in buttons)
+    ):
+        raise ValueError("Invalid grouped VPN window")
     cursor = await db.execute(
         """INSERT INTO outbox(destination,topic,ticket,payload,keyboard,order_id,prompt_service,reply_assignment,
             group_prompt_for,group_reply_to,receipt_for,group_prompt_at,cover,edit_of,cleanup_id,notify_client,
@@ -154,7 +202,7 @@ async def screen(db, event, text, buttons, *, service=None, photo_id=None, cover
 async def menu_source(db, event):
     return await row(
         db,
-        """SELECT s.id,s.sent_id,s.keyboard,EXISTS(
+        """SELECT s.id,s.sent_id,s.keyboard,s.cover,s.destination,s.topic,EXISTS(
             SELECT 1 FROM outbox n WHERE n.destination=s.destination AND n.cover IS NOT NULL
               AND n.sent_id IS NULL AND n.failed IS NULL AND n.retired_sent_id IS NULL
         ) AS updating
@@ -182,7 +230,7 @@ async def delivered_button(db, e):
         return False
     source = await row(
         db,
-        """SELECT keyboard FROM outbox WHERE destination=%s AND topic IS NULL
+        """SELECT keyboard,cover,destination,topic FROM outbox WHERE destination=%s AND topic IS NULL
         AND sent_id=%s AND keyboard IS NOT NULL""",
         e.uid,
         e.reference,
@@ -195,8 +243,23 @@ def has_button(source, action):
         return False
     try:
         buttons = json.loads(source["keyboard"])
-    except (ValueError, RecursionError):
+    except (TypeError, ValueError, RecursionError):
         return False
+    if has_row_indices(buttons):
+        if (
+            source.get("cover") != "vpn"
+            or source.get("destination", 0) <= 0
+            or source.get("topic") is not None
+            or not grouped_buttons(buttons)
+        ):
+            return False
+        from vpn_bridge.devices import URLS
+
+        return (
+            isinstance(action, str)
+            and action not in URLS
+            and any(button[1] == action for button in buttons)
+        )
     return isinstance(buttons, list) and any(
         isinstance(button, list) and len(button) == 2 and button[1] == action
         for button in buttons

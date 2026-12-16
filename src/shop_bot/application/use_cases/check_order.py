@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,6 +12,13 @@ from shop_bot.application.job_names import JobName
 from shop_bot.application.ports import JobQueue, UnitOfWorkFactory
 from shop_bot.core.exceptions import ConflictError, NotFoundError
 from shop_bot.domain.audit import AuditAggregateType, AuditEventName
+from shop_bot.domain.entities.payment import PaymentStatus
+
+
+YOO_KASSA_CHECKOUT = re.compile(
+    r"https://yoomoney\.ru/(?:api-pages/v2/payment-confirm/epl|checkout/payments/v2/contract)"
+    r"\?orderId=([a-zA-Z0-9_-]{1,128})"
+)
 
 
 ANSWERS = {
@@ -46,6 +54,35 @@ class CheckOrder:
             if order and order.user_id == owner["user_id"] and order.tariff_id == tariff_id:
                 return order.id
             return None
+
+    async def checkout_link(self, *, telegram_id: int, order_id: int) -> str:
+        """Read the recorded confirmation URL for a pending order owned by this customer."""
+        async with self.uow_factory() as uow:
+            owner = await uow.users.get_user_by_contact("telegram_id", str(telegram_id))
+            rows = await uow.checks.for_owner(owner["user_id"], order_id=order_id, lock=True) if owner else []
+            if not rows:
+                raise NotFoundError("Checkout unavailable")
+            row = rows[0]
+            if (
+                row["status"] != PaymentStatus.PENDING
+                or row["provider"] != "yookassa"
+                or row["disputed"]
+                or row["refunded_minor"] != 0
+                or row["check_status"] == "review"
+            ):
+                raise NotFoundError("Checkout unavailable")
+            attempt = await uow.payments.get_latest_attempt_entity(order_id)
+            if (
+                not attempt
+                or attempt.status != PaymentStatus.PENDING
+                or attempt.provider != "yookassa"
+                or not attempt.payment_url
+            ):
+                raise NotFoundError("Checkout unavailable")
+            confirmation = YOO_KASSA_CHECKOUT.fullmatch(attempt.payment_url)
+            if not confirmation or confirmation[1] != attempt.provider_payment_id:
+                raise NotFoundError("Checkout unavailable")
+            return attempt.payment_url
 
     async def execute(self, *, telegram_id: int, order_id: int, request_id: str) -> dict[str, Any]:
         queued = False

@@ -27,15 +27,8 @@ from shop_bot.apps.bot.keyboards import (
     KEYS_BUTTON,
     backend_error_keyboard,
     with_support,
-    expiry_pending_keyboard,
     help_keyboard,
-    home_active_pending_keyboard,
-    home_active_ready_keyboard,
-    home_inactive_keyboard,
     home_only_keyboard,
-    my_vpn_inactive_keyboard,
-    my_vpn_pending_keyboard,
-    my_vpn_ready_keyboard,
     order_error_keyboard,
     payment_dev_local_keyboard,
     payment_ready_keyboard,
@@ -46,13 +39,22 @@ from shop_bot.apps.bot.keyboards import (
 )
 from shop_bot.apps.bot.connect import PLATFORMS, QR_CAPTION, STAGES, guide, platform_picker, private_qr, problem
 from shop_bot.apps.bot.account_views import (
-    account_navigation, parse_confirmation, payment_preview, period_view, subscription_view,
+    _format_period,
+    _format_price,
+    _home_screen,
+    _my_vpn_screen,
+    _tariffs_text,
+    account_navigation,
+    parse_confirmation,
+    payment_preview,
+    period_view,
+    subscription_view,
 )
 from shop_bot.apps.bot.payment_views import history_view, order_view, retry_view
 from shop_bot.apps.bot.notification_views import notification_view, notifications_entry, preference_change
 from shop_bot.apps.bot.order_flow import OrderFlow, TariffUnavailableError
 from shop_bot.infrastructure.redis.dedup import RedisDeduplicator
-from shop_bot.schemas.bot import BotCreateOrderResponse, BotDashboardResponse, TariffResponse
+from shop_bot.schemas.bot import BotCreateOrderResponse, TariffResponse
 
 
 logger = logging.getLogger(__name__)
@@ -1135,139 +1137,6 @@ def setup_router(
     ).build_router()
 
 
-def _paid_term(dashboard: BotDashboardResponse) -> str:
-    subscription = dashboard.subscription
-    if subscription is None:
-        return ""
-    until = subscription.access_until or subscription.expires_at
-    text = f"Оплачено до <b>{escape(_format_datetime(until))}</b>"
-    if dashboard.expiry_sync and dashboard.expiry_sync.status == "confirmed":
-        text += "\nСервер подтвердил срок VPN."
-    if dashboard.next_starts_at:
-        text += f"\nСледующий период с <b>{escape(_format_datetime(dashboard.next_starts_at))}</b>"
-    return text
-
-
-def _pending_expiry(
-    dashboard: BotDashboardResponse, *, show_key: bool,
-) -> tuple[str, InlineKeyboardMarkup] | None:
-    sync, vpn = dashboard.expiry_sync, dashboard.vpn_configuration
-    if not sync or sync.status == "confirmed" or not vpn or not vpn.uri:
-        return None
-    lines = ["<b>Оплата подтверждена</b>", "", _paid_term(dashboard)]
-    if sync.server_until:
-        lines.append(f"Последний срок на сервере — <b>{escape(_format_datetime(sync.server_until))}</b>")
-    if sync.status == "needs_review":
-        lines.append("Срок VPN требует проверки. Обратитесь в поддержку.")
-    else:
-        lines.append("Сервер ещё не подтвердил новый срок VPN. Повторно платить не нужно.")
-    lines.append("Существующий ключ сохранён.")
-    if show_key:
-        lines.extend(["", "<b>Ключ подключения</b>", f"<code>{escape(vpn.uri)}</code>"])
-    return "\n".join(lines), expiry_pending_keyboard(
-        support_username=sync.support_username, on_home=not show_key,
-    )
-
-
-def _home_screen(
-    dashboard: BotDashboardResponse,
-) -> tuple[str, InlineKeyboardMarkup]:
-    if dashboard.subscription is None:
-        if dashboard.account and dashboard.account.latest_status == "paused":
-            return "<b>Подписка на паузе</b>\n\nУточните условия возобновления в поддержке.", home_inactive_keyboard()
-        if dashboard.account and dashboard.account.delivery_order_id:
-            return (f"<b>Заказ №{dashboard.account.delivery_order_id}</b>\n\n"
-                    "Оплата получена. Проверьте статус выдачи в заказе. Повторно платить не нужно.",
-                    home_active_pending_keyboard())
-        if dashboard.next_starts_at:
-            return _scheduled_access(dashboard.next_starts_at), home_inactive_keyboard()
-        return (
-            "<b>Soter VPN</b>\n\n"
-            "Активной подписки сейчас нет.\n\n"
-            "Выберите тариф — после оплаты бот подготовит ключ подключения.",
-            home_inactive_keyboard(),
-        )
-    if pending := _pending_expiry(dashboard, show_key=False):
-        return pending
-    term = _paid_term(dashboard)
-    vpn = dashboard.vpn_configuration
-    if vpn is not None and vpn.uri:
-        return (
-            "<b>VPN активен</b>\n\n"
-            f"{term}\n"
-            "Ключ подключения готов.",
-            home_active_ready_keyboard(),
-        )
-    return (
-        "<b>Подписка активна</b>\n\n"
-        f"{term}\n"
-        "Ключ подключения пока не готов.",
-        home_active_pending_keyboard(),
-    )
-
-
-def _scheduled_access(starts_at: datetime) -> str:
-    return (
-        "<b>Доступ запланирован</b>\n\n"
-        f"Начало оплаченного периода — <b>{escape(_format_datetime(starts_at))}</b>.\n"
-        "До этого времени подключение недоступно."
-    )
-
-
-def _my_vpn_screen(
-    dashboard: BotDashboardResponse,
-) -> tuple[str, InlineKeyboardMarkup]:
-    if dashboard.subscription is None:
-        if dashboard.next_starts_at:
-            return _scheduled_access(dashboard.next_starts_at), my_vpn_inactive_keyboard()
-        return (
-            "<b>Мой VPN</b>\n\n"
-            "Активной подписки сейчас нет.\n\n"
-            "Выберите тариф, чтобы получить ключ подключения.",
-            my_vpn_inactive_keyboard(),
-        )
-    if pending := _pending_expiry(dashboard, show_key=True):
-        return pending
-    term = _paid_term(dashboard)
-    vpn = dashboard.vpn_configuration
-    if vpn is not None and vpn.uri:
-        return (
-            "<b>VPN активен</b>\n\n"
-            f"{term}\n\n"
-            "<b>Ключ подключения</b>\n"
-            f"<code>{escape(vpn.uri)}</code>\n\n"
-            "Выберите устройство, чтобы открыть инструкцию по подключению.",
-            my_vpn_ready_keyboard(),
-        )
-    return (
-        "<b>Подписка активна</b>\n\n"
-        f"{term}\n\n"
-        "Ключ подключения пока не готов. Обновите статус позже.",
-        my_vpn_pending_keyboard(),
-    )
-
-
-def _tariffs_text(tariffs: list[TariffResponse]) -> str:
-    blocks: list[str] = []
-    for tariff in tariffs:
-        block_lines = [
-            f"<b>{escape(tariff.tariff_name)}</b>",
-            (
-                f"{escape(_format_price(tariff.price_minor, tariff.currency))} · "
-                f"{_format_period(tariff.period_days)}"
-            ),
-        ]
-        if tariff.description and tariff.description.strip():
-            block_lines.append(escape(tariff.description.strip()))
-        blocks.append("\n".join(block_lines))
-    return (
-        "<b>Выберите тариф</b>\n\n"
-        "После оплаты доступ активируется автоматически. "
-        "Ключ подключения появится в разделе «Мой VPN».\n\n"
-        + "\n\n".join(blocks)
-    )
-
-
 def _payment_ready_text(order: BotCreateOrderResponse) -> str:
     duration = f"Длительность · {order.period_days} дн.\n" if order.period_days else ""
     hold = ""
@@ -1331,36 +1200,6 @@ def _display_name(message_or_callback: Message | CallbackQuery) -> str:
         part for part in (user.first_name or "", user.last_name or "") if part
     ).strip()
     return joined or user.username or f"telegram-{user.id}"
-
-
-def _format_price(price_minor: int, currency: str) -> str:
-    amount = price_minor / 100
-    return f"{int(amount)} {currency}" if amount.is_integer() else f"{amount:.2f} {currency}"
-
-
-def _format_period(period_days: int) -> str:
-    last_two = period_days % 100
-    last = period_days % 10
-    if 11 <= last_two <= 14:
-        suffix = "дней"
-    elif last == 1:
-        suffix = "день"
-    elif 2 <= last <= 4:
-        suffix = "дня"
-    else:
-        suffix = "дней"
-    return f"{period_days} {suffix}"
-
-
-def _format_datetime(value: datetime) -> str:
-    aware = (
-        value
-        if value.tzinfo is not None and value.utcoffset() is not None
-        else value.replace(tzinfo=UTC)
-    )
-    offset = aware.strftime("%z")
-    offset_display = f"{offset[:3]}:{offset[3:]}" if offset else "+00:00"
-    return f"{aware.strftime('%d.%m.%Y %H:%M')} UTC{offset_display}"
 
 
 def _backend_failure_text(exc: Exception) -> str:

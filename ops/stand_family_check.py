@@ -43,10 +43,23 @@ def acceptance(group, command):
             (p for p in act(index)["periods"] if p["is_paid"]), key=lambda p: p["expires_at"]
         )
 
-    def tap(index, label, twice=False):
+    def tap(index, label=None, *, callback=None, twice=False):
         rows = act(index)["bot"]["rows"]
-        item = next((b for row in rows for b in row if label in b["title"]), None)
-        require(item, "missing_button_" + label)
+        actions = group.session.actions[lab.participants[index]]
+        item = next(
+            (
+                button
+                for row in rows
+                for button in row
+                if (
+                    actions.get(button["id"]) == ("callback", callback)
+                    if callback is not None
+                    else label in button["title"]
+                )
+            ),
+            None,
+        )
+        require(item, "missing_button_" + (label or "callback"))
         result = act(index, "press", button=item["id"])
         if twice:
             require(act(index, "press", button=item["id"]).get("stale"), "duplicate_press")
@@ -70,7 +83,15 @@ def acceptance(group, command):
         require(act(1, "probe")["probe"] == "connected", "initial_probe")
         print("02 · Последняя минута началась. Доступ подтверждён.", flush=True)
 
-        tap(0, "VPN")
+        vpn_home = tap(0, "VPN")
+        require(
+            vpn_home["text"].startswith("Soter VPN")
+            and any(
+                [button["title"] for button in row] == ["Моя подписка", "Мой VPN"]
+                for row in vpn_home["rows"]
+            ),
+            "native_vpn_home",
+        )
         tap(0, "Выбрать тариф")
         tap(0, "Бета")
         result = tap(0, "Подтвердить", twice=True)
@@ -91,7 +112,8 @@ def acceptance(group, command):
         )
 
         tap(2, "VPN")
-        require("Периоды VPN" in tap(2, "Периоды")["text"], "periods_screen")
+        tap(2, "Моя подписка")
+        require("История периодов" in tap(2, "История периодов")["text"], "periods_screen")
         first, second = periods(2)
         require(first["expires_at"] == second["starts_at"], "continuity")
         act(2, "refund", order=second["payment_order_id"])
@@ -105,9 +127,9 @@ def acceptance(group, command):
         bell = eventually(lambda: act(3, "inbox")["notice"], "refund_notice")
         text = act(3, "notice", id=bell["id"])["bot"]["text"]
         require(f"№{n}" in text and "возврат" in bell["body"].lower(), "wrong_notice")
-        ticket = tap(3, "Помощь")["case"]["id"]
+        ticket = tap(3, callback=f"ui2:ask:{n}")["case"]["id"]
         act(3, "order", order=n)
-        require(ticket == tap(3, "Помощь")["case"]["id"], "duplicate_case")
+        require(ticket == tap(3, callback=f"ui2:ask:{n}")["case"]["id"], "duplicate_case")
         card = act(3, "message", text="Учебный вопрос о возврате", photo=True)["bot"]
         path = f"/api/vpn/buyers/4/orders/{n}"
         info = panel.get(path).raise_for_status().json()
@@ -132,7 +154,7 @@ def acceptance(group, command):
         api.wait(timeout=15)
         act(0, "start")
         require("временно недоступен" in tap(0, "VPN")["text"], "offline_window")
-        require("Напишите" in tap(0, "Поддержка")["text"], "offline_support")
+        require("напишите вопрос" in tap(0, "Поддержка")["text"].lower(), "offline_support")
         require(act(0, "message", text="Учебная проверка связи")["bot"]["case"], "offline_message")
         act(0, "message", text="/menu")
         require("Как здорово" in tap(0, "ChatGPT")["text"], "offline_chatgpt")
@@ -177,7 +199,12 @@ def acceptance(group, command):
         )
         lab.alive()
         act(0, "start")
-        require("Мой VPN" in tap(0, "VPN")["text"], "restart_dashboard")
+        tap(0, "VPN")
+        restored = tap(0, "Мой VPN")["text"]
+        require(
+            any(status in restored for status in ("VPN активен", "Подписка активна", "ключ сохранён")),
+            "restart_dashboard",
+        )
         require(not act(3, "inbox")["notice"], "notice_after_restart")
         report = panel.get("/api/vpn").raise_for_status().json()
         require(report["orders"] == 5 and report["cases"] == 1, "group_totals")

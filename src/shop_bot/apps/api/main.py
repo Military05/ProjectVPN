@@ -63,6 +63,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(bot_queries.router)
     app.include_router(bot_commands.router)
+    if resolved_settings.family_checkout_enabled:
+        from shop_bot.apps.api.routes import family_checkout
+        app.include_router(family_checkout.router)
     app.include_router(admin.router)
     app.include_router(nodes.router)
     app.include_router(operations.router)

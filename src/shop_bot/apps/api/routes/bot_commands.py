@@ -114,6 +114,9 @@ async def create_order_endpoint(
         username=payload.username,
         name_or_nick=payload.name_or_nick,
     )
+    if settings.family_checkout_enabled:
+        # Family reads the confirmation URL only through the dedicated owner-checked endpoint.
+        order = {**order, "payment_url": None, "provider_payment_id": None}
     return BotCreateOrderResponse.model_validate(order)
 
 

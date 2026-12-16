@@ -2,7 +2,7 @@ import json
 import logging
 import re
 import time
-from html import escape
+from html import escape, unescape
 
 from aiogram.exceptions import (
     TelegramAPIError,
@@ -24,7 +24,7 @@ import private_window
 from lifecycle import sleep, tick
 from menu_cards import deliver_card, deliver_photo, deliver_text
 from shop_views import VPN_INACTIVE
-from storage import queue, row
+from storage import grouped_buttons, has_row_indices, queue, row
 from vpn_bridge import devices
 
 
@@ -59,6 +59,7 @@ ACCENTS = {
     "papprove": "primary",
     "promise": "primary",
 }
+VPN_TAG = re.compile(r"(</?(?:b|code)>)")
 
 
 def private_rows(items):
@@ -81,34 +82,48 @@ def private_rows(items):
     return rows
 
 
+def button_markup(name, data, cover, channel_username, vpn_preview):
+    if cover == "vpn" and data in devices.URLS:
+        return InlineKeyboardButton(text=name, url=devices.URLS[data])
+    if data == "news":
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", channel_username or ""):
+            return InlineKeyboardButton(
+                text=name, url=f"https://t.me/{channel_username}"
+            )
+        return None
+    action = data.partition(":")[0]
+    style = ACCENTS.get(action)
+    if cover == "chatgpt" and action in {"plan", "add"}:
+        style = "success"
+    elif data.startswith("shift:save:"):
+        style = "primary"
+    elif vpn_preview and data == "home":
+        style = "primary"
+    return InlineKeyboardButton(text=name, callback_data=data, style=style)
+
+
 def markup(buttons, compact=False, channel_username=None, *, cover=None):
-    """Build Telegram rows from the stored flat button contract."""
+    """Keep the original VPN rows and the legacy flat Family contract."""
     if not buttons:
         return None
+    if has_row_indices(buttons):
+        if cover != "vpn" or compact or not grouped_buttons(buttons):
+            return None
+        layout = [[] for _ in range(buttons[-1][2] + 1)]
+        for name, data, index in buttons:
+            item = button_markup(name, data, cover, None, False)
+            if item is not None:
+                layout[index].append(item)
+        if all(layout):
+            return InlineKeyboardMarkup(inline_keyboard=layout)
+        return None
+
     vpn_preview = cover == "vpn" and any(data == VPN_INACTIVE for _, data in buttons)
     items = []
     for name, data in buttons:
-        if cover == "vpn" and data in devices.URLS:
-            items.append(InlineKeyboardButton(text=name, url=devices.URLS[data]))
-        elif data == "news":
-            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", channel_username or ""):
-                items.append(
-                    InlineKeyboardButton(
-                        text=name, url=f"https://t.me/{channel_username}"
-                    )
-                )
-        else:
-            action = data.partition(":")[0]
-            style = ACCENTS.get(action)
-            if cover == "chatgpt" and action in {"plan", "add"}:
-                style = "success"
-            elif data.startswith("shift:save:"):
-                style = "primary"
-            elif vpn_preview and data == "home":
-                style = "primary"
-            items.append(
-                InlineKeyboardButton(text=name, callback_data=data, style=style)
-            )
+        item = button_markup(name, data, cover, channel_username, vpn_preview)
+        if item is not None:
+            items.append(item)
     if not items:
         return None
     # Calendar: headings, whole weeks, navigation pair and a single back button.
@@ -131,6 +146,30 @@ def markup(buttons, compact=False, channel_username=None, *, cover=None):
     return InlineKeyboardMarkup(inline_keyboard=layout)
 
 
+def vpn_html(content):
+    """Preserve native emphasis without accepting links or arbitrary Telegram HTML."""
+    active = None
+    tokens = VPN_TAG.split(content)
+    rendered = []
+    for index, token in enumerate(tokens):
+        if not index % 2:
+            rendered.append(escape(unescape(token), quote=False))
+            continue
+        if token.startswith("</"):
+            if token[2:-1] != active:
+                break
+            active = None
+        else:
+            if active is not None:
+                break
+            active = token[1:-1]
+        rendered.append(token)
+    else:
+        if active is None:
+            return "".join(rendered)
+    return escape(unescape("".join(tokens[::2])), quote=False)
+
+
 def message_options(item):
     """Only the fixed staff mention may trigger a selective reply prompt."""
     content = item["payload"]
@@ -149,14 +188,22 @@ def message_options(item):
             selective=True, input_field_placeholder="Ответ клиенту…"
         )
     elif item["keyboard"]:
+        buttons = json.loads(item["keyboard"])
+        cover = item.get("cover") if item["destination"] > 0 else None
+        with_rows = has_row_indices(buttons)
+        if with_rows and item.get("topic") is not None:
+            cover = None
         options["reply_markup"] = markup(
-            json.loads(item["keyboard"]),
-            cover=item.get("cover") if item["destination"] > 0 else None,
+            buttons,
+            cover=cover,
             channel_username=item.get("channel_username")
             if item["destination"] > 0
             else None,
             compact=item["ticket"] is not None and item["destination"] < 0,
         )
+        if cover == "vpn" and with_rows and options["reply_markup"] is not None:
+            content = vpn_html(content)
+            options["parse_mode"] = "HTML"
     return content, options
 
 
@@ -236,12 +283,22 @@ async def _deliver(store, bot, cfg=None):
         ):
             item["target"] = previous["sent_id"]
     content, options = message_options(item)
+    native_vpn = (
+        item["cover"] == "vpn"
+        and item["destination"] > 0
+        and item["topic"] is None
+        and options.get("parse_mode") == "HTML"
+    )
+    if native_vpn:
+        # Native VPN pages use a plain text message with markup. Family's
+        # photo cards use caption entities and have a shorter text limit.
+        item["payload"] = content
     sent = failed = None
     delay = 0
     try:
         if item["photo_id"]:
             sent = await deliver_photo(bot, item, options)
-        elif item["cover"]:
+        elif item["cover"] and not native_vpn:
             sent = await deliver_card(bot, item, options, store.menu_files)
         if sent is None and item["target"]:
             sent = await deliver_text(bot, item, options)

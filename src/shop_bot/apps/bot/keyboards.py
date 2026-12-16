@@ -91,11 +91,13 @@ def route_loading_keyboard() -> InlineKeyboardMarkup:
 
 def tariffs_keyboard(
     tariffs: list[TariffResponse],
-    intent_ids: Mapping[int, str],
+    intent_ids: Mapping[int, str] | None = None,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     for tariff in tariffs:
-        intent_id = intent_ids[tariff.tariff_id]
+        callback = f"ui2:o:{tariff.tariff_id}"
+        if intent_ids is not None:
+            callback += ":" + intent_ids[tariff.tariff_id]
         rows.append(
             [
                 _callback_button(
@@ -103,7 +105,7 @@ def tariffs_keyboard(
                         f"Выбрать · {tariff.tariff_name} · "
                         f"{_format_price(tariff.price_minor, tariff.currency)}"
                     ),
-                    f"ui2:o:{tariff.tariff_id}:{intent_id}",
+                    callback,
                 )
             ]
         )

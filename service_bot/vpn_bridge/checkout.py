@@ -6,12 +6,13 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
+from uuid import UUID
 
 from lifecycle import sleep, tick
 from storage import row
 
-from . import views
-from .client import Client, Rejected, Unavailable, enabled
+from . import interface, views
+from .client import Client, Rejected, Unavailable, checkout_endpoint
 
 TARIFFS = ("Выбрать тариф", "ui2:t")
 FAILURES = {
@@ -28,8 +29,9 @@ INTENT = re.compile(r"ui2:(ok|recover):([A-Za-z0-9_-]{10})")
 class Quote:
     plan: dict
     place: dict
+    transition: dict | None = None
 
-    async def save(self, db, uid):
+    async def save(self, db, uid, *, training=True):
         plan, place = self.plan, self.place
         fields = [
             uid,
@@ -45,25 +47,24 @@ class Quote:
         digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()[:12]).decode("ascii")
         token = secrets.token_urlsafe(8)[:10]
         key = f"tg-ui2:{uid}:{plan['tariff_id']}:{token}"
+        keys = (token, uid, plan["tariff_id"], place["server_id"], digest, key)
+        if self.transition is not None:
+            if training:
+                raise Unavailable()
+            screen = interface.transition_quote(self.transition, token)
+            await db.execute(
+                """INSERT INTO vpn_intents(
+                       intent_id,client,tariff_id,server_id,confirmed_offer,idempotency_key,transition_id
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (*keys, UUID(self.transition["transition_id"])),
+            )
+            return screen
         await db.execute(
             """INSERT INTO vpn_intents(intent_id,client,tariff_id,server_id,confirmed_offer,idempotency_key)
                VALUES (%s,%s,%s,%s,%s,%s)""",
-            (token, uid, plan["tariff_id"], place["server_id"], digest, key),
+            keys,
         )
-        what = "Продление" if place["renewal"] else "Подключение"
-        caption = (
-            f"{what} VPN\n\n{description(plan)}\nЛокация · {views.title(place['name'])}\n"
-            f"Срок · {plan['period_days']} дн.\n\nУчебный заказ. Деньги не списываются."
-        )
-        if place["renewal"]:
-            caption += "\nОстаток оплаченного срока сохранится."
-        return caption, [("Подтвердить", f"ui2:ok:{token}"), TARIFFS, views.HOME]
-
-
-def description(plan):
-    return (
-        f"{views.title(plan['tariff_name'])} · {views.money(plan['price_minor'], plan['currency'])}"
-    )
+        return interface.quote(plan, place, uid, token, training=training)
 
 
 def rejection(code):
@@ -75,11 +76,7 @@ async def offer(api, tariff=None, server=None):
     if not tariff:
         if not plans:
             return rejection("sales_paused")
-        return (
-            "Тарифы VPN\n\nВыберите срок. Перед оплатой покажем условия.",
-            [(description(p), f"ui2:o:{p['tariff_id']}") for p in plans]
-            + [views.CABINET, views.HOME],
-        )
+        return interface.tariffs(plans)
     plan = next((p for p in plans if p["tariff_id"] == tariff), None)
     if not plan:
         return rejection("offer_changed")
@@ -87,7 +84,8 @@ async def offer(api, tariff=None, server=None):
     choices = [
         p
         for p in options["locations"]
-        if not p["transition"] and (not server or p["server_id"] == server)
+        if (not p["transition"] or (api.endpoint.mode == "pilot" and server is None))
+        and (server is None or p["server_id"] == server)
     ]
     if not choices:
         if options["paused"]:
@@ -99,13 +97,63 @@ async def offer(api, tariff=None, server=None):
                 views.HOME,
             ]
         return rejection("capacity_unavailable")
-    if len(choices) > 1:
-        return (
-            "Выберите локацию",
-            [(views.title(p["name"]), f"ui2:loc:{tariff}:{p['server_id']}") for p in choices]
-            + [TARIFFS, views.HOME],
-        )
+    if len(choices) > 1 or choices[0]["transition"]:
+        actions = []
+        for place in choices:
+            action = "quote" if place["transition"] else "loc"
+            label = ("Переход · " if place["transition"] else "") + views.title(place["name"])
+            actions.append((label, f"ui2:{action}:{tariff}:{place['server_id']}"))
+        return "Выберите локацию", [*actions, TARIFFS, views.HOME]
     return Quote(plan, choices[0])
+
+
+async def require_checkout(api):
+    capability = await api.get("family/checkout")
+    if capability.get("enabled") is not True:
+        raise Unavailable()
+
+
+async def transition_offer(api, tariff, server):
+    if api.endpoint.mode != "pilot":
+        return rejection("not_found")
+    await require_checkout(api)
+    offer = await api.post("transitions", tariff_id=tariff, server_id=server)
+    if (
+        offer.get("status") != "quoted"
+        or offer.get("order_id") is not None
+        or offer.get("tariff_id") != tariff
+        or offer.get("server_id") != server
+    ):
+        raise Unavailable()
+    offer = {**offer, "transition_id": str(UUID(offer["transition_id"]))}
+    plan = {
+        "tariff_id": tariff,
+        "tariff_name": offer["new_name"],
+        "price_minor": offer["amount_minor"],
+        "currency": offer["currency"],
+        "period_days": offer["days"],
+    }
+    return Quote(plan, {"server_id": server}, offer)
+
+
+async def plan_choice(api, order, revision, choice):
+    if api.endpoint.mode != "pilot" or choice not in ("ask", "agree", "refund"):
+        return rejection("not_found")
+    actions = [("Посмотреть заказ", f"ui2:check:{order}"), TARIFFS, views.HOME]
+    if choice == "ask":
+        return (
+            f"Остановить переход по заказу №{order} и передать заявку на возврат? Текущий тариф сохранится.",
+            [("Подтвердить заявку", f"ui2:pc:{order}:{revision}:refund"), *actions],
+        )
+    await require_checkout(api)
+    result = await api.post(f"orders/{order}/transition", revision=revision, action=choice)
+    message = {
+        "scheduled": "Новая дата перехода подтверждена.",
+        "refund_requested": "Переход остановлен. Сотрудник получил заявку на возврат.",
+        "applied": "Переход начался. Проверьте доступ в заказе.",
+        "retry": "Условия подтверждены. Ожидаем готовности сервера.",
+    }.get(result["status"], "Условия изменились. Проверьте актуальную версию заказа.")
+    return message, actions
 
 
 async def confirm(db, uid, token):
@@ -144,6 +192,11 @@ async def claim(store, members, uid=None, token=None):
 
 
 async def submit(api, job):
+    transition = job.get("transition_id")
+    if transition is not None and api.endpoint.mode != "pilot":
+        raise Rejected("not_found")
+    if not api.endpoint.training:
+        await require_checkout(api)
     # A previous POST may have succeeded. Find it before checking any newer prices.
     if job["attempts"] > 1:
         previous = await api.post(
@@ -158,20 +211,22 @@ async def submit(api, job):
         confirmed_offer=job["confirmed_offer"],
         idempotency_key=job["idempotency_key"],
         name_or_nick=api.endpoint.label(job["client"]),
+        **({"transition_id": str(transition)} if transition is not None else {}),
     )
     return result["payment_order_id"]
 
 
 async def process(store, cfg, uid=None, token=None):
-    if cfg.vpn is None or cfg.vpn.mode == "private" or (uid is not None and not enabled(cfg, uid)):
+    endpoint = checkout_endpoint(cfg)
+    if endpoint is None or (uid is not None and not endpoint.allows(uid)):
         return False
-    job = await claim(store, cfg.vpn.members, uid, token)
+    job = await claim(store, endpoint.members, uid, token)
     if job is None:
         return False
     number = failure = None
     status = "queued"
     try:
-        async with Client(cfg.vpn, job["client"]) as api:
+        async with Client(endpoint, job["client"]) as api:
             value = await submit(api, job)
             if type(value) is not int or not 0 < value < 2**63:
                 raise Unavailable()
@@ -200,12 +255,15 @@ async def process(store, cfg, uid=None, token=None):
 
 
 async def worker(store, cfg):
-    while cfg.vpn is not None and tick():
+    while checkout_endpoint(cfg) is not None and tick():
         if not await process(store, cfg):
             await sleep(1)
 
 
 async def outcome(store, cfg, uid, token):
+    endpoint = checkout_endpoint(cfg)
+    if endpoint is None or not endpoint.allows(uid):
+        return rejection("not_found")
     await process(store, cfg, uid, token)
     async with store.transaction() as db:
         job = await row(
@@ -215,16 +273,17 @@ async def outcome(store, cfg, uid, token):
         return rejection("not_found")
     if job["state"] == "rejected":
         if job["failure"] == "offer_changed":
-            async with Client(cfg.vpn, uid) as api:
-                fresh = await offer(api, job["tariff_id"], job["server_id"])
+            async with Client(endpoint, uid) as api:
+                refresh = transition_offer if job.get("transition_id") else offer
+                fresh = await refresh(api, job["tariff_id"], job["server_id"])
             if isinstance(fresh, Quote):
-                return QuoteChanged(fresh.plan, fresh.place)
+                return QuoteChanged(fresh.plan, fresh.place, fresh.transition)
         return rejection(job["failure"])
     if job["state"] == "linked":
         number = job["payment_order_id"]
-        async with Client(cfg.vpn, uid) as api:
+        async with Client(endpoint, uid) as api:
             item = await api.post(f"orders/{number}/check", request_id=f"family-created-{number}")
-            return views.detail(cfg, item)
+            return interface.order(item, training=endpoint.training)
     return (
         "Проверяем, принят ли заказ.\n\nНе создавайте новый заказ, мы повторим запрос автоматически.",
         [("Проверить ещё раз", f"ui2:recover:{token}"), views.ORDERS, views.HELP, views.HOME],
@@ -232,6 +291,6 @@ async def outcome(store, cfg, uid, token):
 
 
 class QuoteChanged(Quote):
-    async def save(self, db, uid):
-        text, actions = await super().save(db, uid)
+    async def save(self, db, uid, *, training=True):
+        text, actions = await super().save(db, uid, training=training)
         return FAILURES["offer_changed"] + "\n\n" + text, actions

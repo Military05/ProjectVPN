@@ -8,7 +8,7 @@ from lifecycle import sleep, tick
 from storage import row, select
 
 from . import devices, views
-from .client import Client, Rejected, Unavailable, enabled
+from .client import Client, Rejected, Unavailable, checkout_endpoint, enabled, endpoint_for
 
 PRIVATE = re.compile(
     r"(?i)(?:[a-z][a-z0-9+.-]*://|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -18,9 +18,10 @@ PRIVATE = re.compile(
 
 async def contact(db, cfg, uid, code):
     """Send only an explicitly confirmed template into Family's existing support thread."""
-    if not enabled(cfg, uid):
+    endpoint = endpoint_for(cfg, uid)
+    if endpoint is None:
         return "Откройте /menu"
-    text = devices.description(code, cfg.vpn.mode == "private")
+    text = devices.description(code, endpoint.mode == "private")
     if not text:
         return "Выберите тему заново."
     ticket = await support.ensure_ticket(db, uid, "vpn")
@@ -92,7 +93,8 @@ async def advance(db, cfg, ticket, state):
 
 
 async def sync_one(store, cfg):
-    if cfg.vpn is None:
+    endpoint = checkout_endpoint(cfg)
+    if endpoint is None:
         return False
     async with store.transaction() as db:
         item = await row(
@@ -105,13 +107,13 @@ async def sync_one(store, cfg):
         ) UPDATE vpn_ticket_orders v SET due=clock_timestamp()+interval '20 seconds',attempts=attempts+1
         FROM target t WHERE (v.ticket,v.payment_order_id)=(t.ticket,t.payment_order_id)
         RETURNING v.*,t.client""",
-            list(cfg.vpn.members),
+            list(endpoint.members),
         )
     if not item:
         return False
     number, tid, state = item["payment_order_id"], item["ticket"], item["desired"]
     try:
-        async with Client(cfg.vpn, item["client"]) as api:
+        async with Client(endpoint, item["client"]) as api:
             response = await api.post(
                 f"orders/{number}/support",
                 request_id=f"family-{tid}-{number}-{state}",
@@ -132,6 +134,6 @@ async def sync_one(store, cfg):
 
 
 async def worker(store, cfg):
-    while cfg.vpn is not None and tick():
+    while checkout_endpoint(cfg) is not None and tick():
         if not await sync_one(store, cfg):
             await sleep(0.8)

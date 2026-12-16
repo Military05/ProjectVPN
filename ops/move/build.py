@@ -304,6 +304,7 @@ def main():
         elif (
             name == "alembic.ini"
             or name.startswith("alembic/")
+            or name == "src/shop_bot/apps/api/static/admin/assets/soter-icon.svg"
             or (
                 name.startswith("src/shop_bot/")
                 and name != "src/shop_bot/__main__.py"

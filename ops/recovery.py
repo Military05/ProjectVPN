@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from vault import Pg, Unsafe, Vault, atomic, load, require, save, sha, summary
+from vault import Pg, Unsafe, Vault, atomic, require, save, sha, summary
 
 
 def prepare(vault: Vault, name: str, dest: Path, revision: str) -> dict[str, Any]:
@@ -37,9 +37,7 @@ def prepare(vault: Vault, name: str, dest: Path, revision: str) -> dict[str, Any
     shutil.copytree(data, target, symlinks=True)
     require(summary(target)["sha256"] == source["sha256"], "copy_mismatch")
     for filename in chain:
-        copied = dest / "wal" / filename
-        shutil.copyfile(vault.root / "wal" / filename, copied)
-        require(sha(copied) == load(vault.root / "seals" / filename)["sha256"], "wal_copy_failed")
+        vault.copy_wal(filename, dest / "wal" / filename)
     for label, meta in point["journals"].items():
         require(re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", label), "invalid_node_label")
         journal = dest / "journals" / (label + ".sqlite3")

@@ -5,23 +5,29 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import gzip
 import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 DAY = 86400
 SLOT = "projectvpn_archive"
 WAL = re.compile(r"[0-9A-F]{24}")
+WAL_COMPRESSIONS = ("none", "gzip")
+WAL_READ_CHUNK = 1024 * 1024
 KEY = re.compile(r"pv_[0-9]{8}T[0-9]{6}_[a-f0-9]{12}")
 
 
@@ -91,6 +97,36 @@ def segment(timeline: int, index: int, size: int) -> str:
     return f"{timeline:08X}{log:08X}{part:08X}"
 
 
+def open_wal(path: Path) -> BinaryIO:
+    # Completed files are renamed into place by pg_receivewal. Never follow a
+    # replacement symlink or block opening a pipe in a damaged archive.
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+
+
+def require_wal_file(info: os.stat_result, size: int, compression: str) -> None:
+    require(stat.S_ISREG(info.st_mode), "wal_gap")
+    require(info.st_size == size if compression == "none" else info.st_size > 0, "wal_gap")
+
+
+def decode_wal(source: BinaryIO, size: int, output: BinaryIO | None = None) -> None:
+    # Reading through EOF verifies the gzip trailer, including CRC and length.
+    # Limit decompression to one byte more than the expected PG segment size.
+    remaining = size
+    with gzip.GzipFile(fileobj=source, mode="rb") as decoded:
+        while True:
+            try:
+                block = decoded.read(min(WAL_READ_CHUNK, remaining + 1))
+            except (OSError, EOFError, zlib.error):
+                raise Unsafe("wal_corrupt") from None
+            if not block:
+                break
+            remaining -= len(block)
+            require(remaining >= 0, "wal_segment_size")
+            if output is not None:
+                output.write(block)
+    require(remaining == 0, "wal_segment_size")
+
+
 def copy_journal(source: Path, dest: Path) -> int:
     require(source.is_file() and not source.is_symlink() and not dest.exists(), "journal_missing")
     with contextlib.closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as inp:
@@ -138,8 +174,11 @@ class Vault:
         require(root.is_absolute() and not root.is_symlink(), "bad_vault_path")
         self.root, self.pg = root, pg
 
-    def init(self) -> None:
+    def init(self, wal_compression: str = "none") -> None:
+        require(wal_compression in WAL_COMPRESSIONS, "unsupported_wal_compression")
         identity = self.pg.identity()
+        if wal_compression != "none":
+            identity["wal_compression"] = wal_compression
         self.root.mkdir(mode=0o700, exist_ok=False)
         for folder in ("wal", "seals", "base", "dump", "points", "events", "work"):
             (self.root / folder).mkdir(mode=0o700)
@@ -149,18 +188,55 @@ class Vault:
         require(self.root.is_dir() and self.root.stat().st_mode & 0o077 == 0
                 and self.root.stat().st_uid == os.geteuid(), "archive_unavailable")
         identity = load(self.root / "vault.json")
+        require(identity.get("wal_compression", "none") in WAL_COMPRESSIONS, "unsupported_wal_compression")
         for folder in ("wal", "seals", "base", "dump", "points", "events", "work"):
             path = self.root / folder
             require(path.is_dir() and not path.is_symlink(), "archive_unavailable")
         if online:
-            require(self.pg.identity() == identity, "wrong_database_or_cluster")
+            pg_identity = {key: value for key, value in identity.items() if key != "wal_compression"}
+            require(self.pg.identity() == pg_identity, "wrong_database_or_cluster")
         return identity
 
+    def _wal_path(self, name: str, compression: str) -> Path:
+        require(WAL.fullmatch(name), "bad_wal_name")
+        return self.root / "wal" / (name + ".gz" if compression == "gzip" else name)
+
     def receive(self) -> None:
-        self.check_root()
+        identity = self.check_root()
         binary = str(self.pg.tools / "pg_receivewal")
-        os.execve(binary, [binary, "-w", "--synchronous", "--no-loop", "--status-interval=1", f"--slot={SLOT}",
-                           "--directory", str(self.root / "wal")], self.pg.env)
+        options = [binary, "-w", "--synchronous", "--no-loop", "--status-interval=1", f"--slot={SLOT}",
+                   "--directory", str(self.root / "wal")]
+        if identity.get("wal_compression") == "gzip":
+            options.append("--compress=gzip:1")
+        os.execve(binary, options, self.pg.env)
+
+    def copy_wal(self, name: str, dest: Path) -> None:
+        """Verify the sealed archive bytes and publish an ordinary PG WAL file."""
+        identity = self.check_root(online=False)
+        compression = identity.get("wal_compression", "none")
+        source_path = self._wal_path(name, compression)
+        expected = load(self.root / "seals" / name)["sha256"]
+        with open_wal(source_path) as source:
+            info = os.fstat(source.fileno())
+            require_wal_file(info, identity["size"], compression)
+            require(hashlib.file_digest(source, "sha256").hexdigest() == expected, "wal_corrupt")
+            source.seek(0)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    if compression == "gzip":
+                        decode_wal(source, identity["size"], output)
+                    else:
+                        shutil.copyfileobj(source, output, length=WAL_READ_CHUNK)
+                    require(output.tell() == identity["size"], "wal_segment_size")
+                    after = os.fstat(source.fileno())
+                    require((after.st_mtime_ns, after.st_size) == (info.st_mtime_ns, info.st_size), "wal_changed")
+                    output.flush()
+                    os.fsync(output.fileno())
+                    os.link(temporary, dest, follow_symlinks=False)
+                    sync_dir(dest.parent)
+                finally:
+                    temporary.unlink(missing_ok=True)
 
     def latest(self, group: str) -> dict[str, Any]:
         records = [p for p in (self.root / group).iterdir() if KEY.fullmatch(p.name) and not p.is_symlink()]
@@ -222,20 +298,33 @@ class Vault:
     ) -> tuple[list[str], str]:
         identity = self.check_root(online=False)
         size, timeline = identity["size"], base["timeline"]
+        compression = identity.get("wal_compression", "none")
         first = (lsn(base["end_lsn"]) - 1) // size
         last = (lsn(point["lsn"]) - 1) // size
         require(first <= last and point["wal"] == segment(timeline, last, size), "timeline_or_lsn_mismatch")
         digest, files = hashlib.sha256(), []
         for n in range(first, last + 1):
             name = segment(timeline, n, size)
-            file = self.root / "wal" / name
-            require(file.is_file() and not file.is_symlink() and file.stat().st_size == size, "wal_gap")
+            file = self._wal_path(name, compression)
+            try:
+                info = file.lstat()
+            except FileNotFoundError:
+                raise Unsafe("wal_gap") from None
+            require_wal_file(info, size, compression)
             index = self.root / "seals" / name
             if seal and not index.exists():
-                save(index, {"sha256": sha(file), "mtime_ns": file.stat().st_mtime_ns})
+                with open_wal(file) as data:
+                    require_wal_file(os.fstat(data.fileno()), size, compression)
+                    if compression == "gzip":
+                        decode_wal(data, size)
+                        data.seek(0)
+                    sha256 = hashlib.file_digest(data, "sha256").hexdigest()
+                save(index, {"sha256": sha256, "mtime_ns": info.st_mtime_ns})
             meta = load(index)
-            if deep or file.stat().st_mtime_ns != meta["mtime_ns"]:
-                require(sha(file) == meta["sha256"], "wal_corrupt")
+            if deep or info.st_mtime_ns != meta["mtime_ns"]:
+                with open_wal(file) as data:
+                    require_wal_file(os.fstat(data.fileno()), size, compression)
+                    require(hashlib.file_digest(data, "sha256").hexdigest() == meta["sha256"], "wal_corrupt")
             digest.update(f"{name} {meta['sha256']}\n".encode())
             files.append(name)
         value = digest.hexdigest()
@@ -276,7 +365,8 @@ class Vault:
         self.pg.sql("SELECT pg_switch_wal()")
         self.pg.sql(f"SELECT pg_create_restore_point('flush_{name}')")
         deadline = time.monotonic() + 60
-        while not (self.root / "wal" / wal).is_file():
+        wal_file = self._wal_path(wal, identity.get("wal_compression", "none"))
+        while not wal_file.is_file():
             require(time.monotonic() < deadline, "wal_timeout")
             time.sleep(.2)
         point = {"target": target, "lsn": location, "wal": wal}
@@ -364,6 +454,8 @@ def cli() -> int:
     parser.add_argument("action", choices=("init", "receive", "base", "dump", "point", "check", "scrub"))
     parser.add_argument("--root", type=Path, default=os.getenv("VPN_VAULT"))
     parser.add_argument("--pg-bin", type=Path, default=os.getenv("VPN_PG_BIN"))
+    parser.add_argument("--wal-compression", choices=WAL_COMPRESSIONS,
+                        help="Set the WAL file format when initializing a new archive")
     parser.add_argument("--revision", default=os.getenv("VPN_RELEASE"))
     parser.add_argument("--journals", type=Path, default=os.getenv("VPN_JOURNALS"))
     parser.add_argument("--metrics", type=Path, default=os.getenv("VPN_BACKUP_METRICS"))
@@ -372,13 +464,15 @@ def cli() -> int:
     args = parser.parse_args()
     if args.require_window and args.action != "scrub":
         parser.error("--require-window applies only to scrub")
+    if args.wal_compression is not None and args.action != "init":
+        parser.error("--wal-compression applies only to init")
     if not args.root or not args.pg_bin:
         parser.error("Provide VPN_VAULT and VPN_PG_BIN")
     event = {"action": args.action, "started": time.time()}
     try:
         vault = Vault(args.root, Pg(args.pg_bin))
         if args.action == "init":
-            vault.init()
+            vault.init(args.wal_compression or "none")
         elif args.action == "receive":
             vault.receive()
         else:
